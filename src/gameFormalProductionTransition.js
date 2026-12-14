@@ -1,4 +1,3 @@
-const {gameRetryBaselineCommand}=require('./gameRetryBaseline');
 const {gameRollbackIdentityCommands}=require('./gameRecoveryIdentity');
 const SNAPSHOT_SCRIPT = String.raw`
 import json, subprocess, sys
@@ -26,7 +25,7 @@ function gameServiceSnapshotCommands(mode = 'current', snapshot = 'service.inspe
   if(snapshot!=='service.inspect.json') return [normal];
   if(mode==='restored') return ['if [ -f "$backup_dir/paused-retry-baseline.json" ]; then', normal,
     'else', ...gameRollbackIdentityCommands('restored'), 'fi'];
-  if(mode==='current') return ['if [ -f "$backup_dir/paused-retry-baseline.json" ]; then', gameRetryBaselineCommand('verify'), 'else',normal,'fi'];
+  if(mode==='current') return ['test ! -e "$backup_dir/paused-retry-baseline.json" || { echo "ERROR: retry not authorized"; exit 1; }', normal];
   // The failed pre-retry desired Spec is PreviousSpec after the new submission;
   // the recovery Spec is the distinct healthy baseline, never that failed Spec.
   return ['if [ -f "$backup_dir/paused-retry-baseline.json" ]; then',

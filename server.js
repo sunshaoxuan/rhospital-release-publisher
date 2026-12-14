@@ -399,12 +399,15 @@ function readBody(req) {
 }
 
 function prepareReleaseRequest(body, enforceChangedTarget) {
+  if (enforceChangedTarget && body.releaseTarget !== 'forum' && body.dryRun === false
+      && !/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('正式执行请在提交列表选择预览中的完整 master 提交');
   const analysis = analyzeReleaseChanges(projectRoot, body, process.env);
-  if (enforceChangedTarget && body.releaseChangedOnly !== false) {
+  if (enforceChangedTarget && body.releaseTarget === 'forum' && body.releaseChangedOnly !== false) {
     assertReleaseTargetChanged(analysis, body.releaseTarget || 'game', body.forumImageMode || 'build');
   }
   return {
     ...body,
+    gitBranch: analysis.gitBranch,
     gitCommit: analysis.targetCommit,
     changeAnalysis: analysis
   };
@@ -628,11 +631,13 @@ function appendInterruptedJobHistory(job) {
 function markInterruptedJob(job, reason) {
   const recoveryRequired = job.cutoverCommitted === true || job.recoveryBoundaryEntered === true;
   const forumRecovery = job.plan && job.plan.releaseTarget === 'forum' && job.recoveryBoundaryEntered === true;
-  const terminalStatus = recoveryRequired ? 'RECOVERY_REQUIRED' : 'INTERRUPTED';
+  const declared = job.plan?.releaseTarget === 'game' && job.plan.config?.execution?.results;
+  const terminalStatus = declared ? (recoveryRequired ? declared.afterWrite : declared.interrupt)
+    : recoveryRequired ? 'RECOVERY_REQUIRED' : 'INTERRUPTED';
   const message = recoveryRequired
     ? forumRecovery
       ? `RECOVERY_REQUIRED: ${reason}；论坛生产 Compose 修改已经开始，保留现场并按备份与回滚入口复核`
-      : `RECOVERY_REQUIRED: ${reason}；新版本处于观察期，保留目标版本并等待全链路致命故障复核`
+      : `RECOVERY_REQUIRED: ${reason}；已进入生产写入边界，按资材停止并保留现场`
     : `INTERRUPTED: ${reason}`;
   const logs = (job.logs || []).concat(message);
   const plan = job.plan && job.currentStepKey

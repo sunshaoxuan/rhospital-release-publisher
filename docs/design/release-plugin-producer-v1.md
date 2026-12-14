@@ -177,3 +177,13 @@ SQL 须版本化、幂等、可验证，满足实际引擎、短期切换/回滚
 ## 8. 应用业务发布策略
 
 生产业务声明和程序由精确应用候选的 game-policy.json 拥有，闭合契约、归属、输入及结果身份见[应用发布策略 v1](application-release-policy-v1.md)。普通业务使用既有通用能力只改应用；协议新增能力单独升级发布器。准备工具、候选输入、产物等价与现场安全结论分别保留身份。
+
+## 游戏 master 执行清单 v2
+
+游戏提交应同时包含 [执行清单示例](game-execution.example.json) 对应的 `release/publisher/game-execution.json`、应用策略 game-policy.json、插件 game.json 和本次影响评估。游戏插件 game.json 必须在 coverage 中将 release/publisher/game-execution.json 映射到负责校验它的单元，并在该单元 inputs 中纳入清单。未映射时 Source 会以 UNMAPPED_PLUGIN_CHANGE 阻断，发布器不代为登记。示例适用于在线切换、带迁移和启动签名检查的场景。只有在目标提交已可从本地 Git 对象库读取、且 SHA 与 origin 的 refs/heads/master 完全一致时才允许生成计划。清单不接受命令、凭据或远端地址。
+
+- 执行清单 version 必须为 2，插件自身仍使用 release-plugin/v1。baseline.commit 必须替换为游戏资材指定的真实生产基线完整 SHA，示例中的 40 个 a 仅作占位。发布器只核对与最新完整部署记录及验收证据的一致性，不会回退选择其他提交。首次写入前再次核对该基线、检出提交和远端 master。
+- admission.direction 支持 forward，modes 声明授权的 image 或 deploy 模式，guards 按给定顺序执行 cutover-contract、jpa-schema、database-impact 三项安全核对，checks 必须与影响评估中 requiredChecks 的键集合完全相同，含适用的插件单元。冲突或缺失即阻断，不能靠发布器替应用追加。
+- scope.paths 和 prefixes 声明运行路径及目录，迁移目录必须覆盖。baseline 指定完整部署的成功状态与完成步骤。keys 要求 completedStepKeys，keys-or-summary 仅允许旧记录缺少该字段时按 stepSummary 中的 done 读取。最近一次部署证据不完整或存在更新的未恢复记录时阻断。
+- prepare 加 image 或 deploy 决定执行顺序。cutover 可为 online、technology 或 codegraph，standby 指定待命要求。rehearsal 为 null 时禁止演练，指定 rehearse-game-static-assets 时只能用于隔离演练。无迁移时同步移除迁移兼容和应用步骤及对应的检查声明，无签名契约时同步移除启动检查及其 marker。必须满足执行器的固定安全约束，不能省略源验证、后端打包、镜像身份、适用的迁移、备份、部署前检查和最终验收。未知、重复、越过写入边界或能力不匹配的声明阻断计划。
+- results 只支持示例中的命令、插件协议、状态和停止策略。markers 按步骤指定输出行首唯一的成功标记，切换与运行验收均需提供。插件另行核对候选前缀结果。写入开始后失败或取消按 RECOVERY_REQUIRED 保留现场，不自动重试或回滚。写入前中断按 interrupt 记录。发现旧暂停重试凭据时禁止改走其他部署路径。历史保留实际提交、生产基线、准入门禁、声明步骤、清单 SHA-256 和完成步骤。论坛不读取游戏执行清单。

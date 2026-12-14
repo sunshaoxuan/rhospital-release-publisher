@@ -15,7 +15,7 @@ const {gameFormalComposeCommands, gameServiceSnapshotCommands} = require('./game
 const {expectedTomcatVersion, tomcatJarCheckScript} = require('./tomcatSecurityCheck');
 const {gameProductionConfigGuardCommands, gameStripeAuthenticationCommands, gameProductionImageConfigCommands} = require('./gameProductionConfigGuard');
 const {resolveGameStartupContract, gameStartupContractCommands} = require('./gameStartupContract');
-const {gameRecoveryIdentityCommands, gameRollbackIdentityCommands} = require('./gameRecoveryIdentity');
+const {gameRecoveryIdentityCommands} = require('./gameRecoveryIdentity');
 const {gameRetryBaselineCommand} = require('./gameRetryBaseline');
 const deploymentTransaction=require('./gameDeploymentTransaction');
 const {gameSigningValidationViewCommands}=require('./gameSigningBinding');
@@ -37,10 +37,9 @@ const DEFAULT_FORUM_INIT_SCRIPTS = [
   'integrations/flarum/04-rhospital-secret.sh',
   'integrations/flarum/05-rhospital-env.sh'
 ];
-const GAME_RUNTIME_PATHS = ['Dockerfile', 'docker-compose.yml', 'entrypoint.sh', 'pom.xml'];
+const gameExecution = require('./gameExecution');
 const GAME_MIGRATION_PREFIX = 'scripts/migration/';
 
-const GAME_RUNTIME_PREFIXES = ['newrelic/', 'src/main/', GAME_MIGRATION_PREFIX];
 const RELEASE_IMPACT_ASSESSMENT_PATH = 'release/release-impact.json';
 const RELEASE_IMPACT_SCHEMA_VERSION = 1;
 const RELEASE_CHECKLIST_DECISIONS = new Set(['existing-checks-sufficient', 'checklist-updated']);
@@ -81,8 +80,7 @@ const KNOWN_RELEASE_CHECKS = {
     'verify-tradepool-release',
     'verify-relations-release',
     'game-prd2-migration-readiness',
-    'game-prd2-runtime-contract',
-    'game-fatal-rollback-decision'
+    'game-prd2-runtime-contract'
   ]),
   forum: new Set([
     'validate-forum-source',
@@ -103,7 +101,6 @@ const DEFAULT_FORUM_CONTAINER_NAME = 'flarum';
 const DEFAULT_JETBRAINS_PRODUCT_DIR = 'IntelliJIdea2026.1';
 const DEFAULT_HISTORY_FILE = '.release-history.json';
 const DEFAULT_PUBLISHER_CONFIG = 'release-publisher.config.json';
-const DEFAULT_GATEWAY_STATIC_CONFIG = path.resolve(__dirname, '..', '..', 'rhospital', 'release', 'game-static-gateways.json');
 const TAG_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
 const GIT_REF_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._/@:-]{0,127}$/;
 const GIT_COMMIT_PATTERN = /^[0-9a-fA-F]{7,40}$/;
@@ -203,15 +200,21 @@ function pluginPrefixReport(output,target,plan) {
 }
 function createPlan(projectRoot, request, env = process.env) {
   if((request.releaseTarget||'game')==='forum') return createBoundPlan(projectRoot,request,env);
-  return withApplicationPolicy(projectRoot,request,()=>createBoundPlan(projectRoot,{...request,gitCommit:applicationPolicyIdentity().candidateCommit},env));
+  if (request.dryRun === false && !/^[0-9a-f]{40}$/.test(request.gitCommit))
+    throw Error('正式执行请指定预览中的完整 master 提交');
+  const changeAnalysis = analyzeReleaseChanges(projectRoot, request, env);
+  if (!changeAnalysis.targets.game.baselineCommit) throw Error('没有与游戏 master 资材匹配的成功基线，禁止推测生产版本');
+  const execution = changeAnalysis.gameExecution;
+  gameExecution.assertAdmission(execution, changeAnalysis);
+  const pinned = {...request, gitBranch: changeAnalysis.gitBranch, gitCommit: changeAnalysis.targetCommit, changeAnalysis};
+  return withApplicationPolicy(projectRoot, pinned, () => createBoundPlan(projectRoot, pinned, env, execution));
 }
-function createBoundPlan(projectRoot, request, env = process.env) {
+function createBoundPlan(projectRoot, request, env = process.env, execution) {
   if(request.boundary!==undefined&&request.boundary!=='before-production')throw new Error('Unsupported execution boundary');
   assertNoReleaseTargetOverrides(request);
   if (validateReleaseTarget(request.releaseTarget || 'game') === 'forum') {
     return createForumPlan(projectRoot, request, env);
   }
-  assertReleaseTargetDirection(request.changeAnalysis, 'game');
   const config = readReleaseConfig(projectRoot, 'game');
   const appTag = validateTag(request.appTag || config.appTag);
   const imageName = config.imageName || DEFAULT_IMAGE_NAME;
@@ -226,10 +229,10 @@ function createBoundPlan(projectRoot, request, env = process.env) {
   const remoteImageTarget = resolveRemoteImageTarget(remoteSshTarget, ideaDockerServerResolution);
   const includeStackDeploy = Boolean(request.includeStackDeploy);
   const deploymentTransactionId = includeStackDeploy ? crypto.randomUUID() : '';
-  if (request.requireStandbyCandidate !== undefined && typeof request.requireStandbyCandidate !== 'boolean') {
-    throw new Error('requireStandbyCandidate必须是布尔值');
-  }
-  const requireStandbyCandidate = includeStackDeploy && request.requireStandbyCandidate === true;
+  const requiredChecks = new Set(gameExecution.instructions(execution, includeStackDeploy, request.remoteRehearsal === true));
+  const requireStandbyCandidate = includeStackDeploy && execution.standby;
+  if (request.requireStandbyCandidate !== undefined && request.requireStandbyCandidate !== requireStandbyCandidate)
+    throw Error('requireStandbyCandidate 与 master 待命策略冲突');
   const standbyCandidateId = requireStandbyCandidate ? crypto.randomUUID() : '';
   const gameImageIdentityFile = requireStandbyCandidate
     ? path.resolve(projectRoot, '.release-candidates', standbyCandidateId, 'build-image.id') : '';
@@ -251,17 +254,15 @@ function createBoundPlan(projectRoot, request, env = process.env) {
     ...(request.changeAnalysis?.targets?.game?.changedPaths || []).filter(file => RELEASE_MIGRATION_PATTERN.test(file))
   ]);
   const catalogSchemaVersion = catalogSchemaVersionFromSource(startupSource(applicationPolicy().sources.catalog, true));
-  const pluginMetadata=pluginMetadataForPlan(startupSource('release/publisher/game.json'),'game',!dryRun);
+  const pluginMetadata=pluginMetadataForPlan(startupSource('release/publisher/game.json'),'game',true);
   const startupContract = resolveGameStartupContract(
     startupSource(applicationPolicy().sources.properties) + '\n' + startupSource(applicationPolicy().sources.productionProperties),
     startupSource(applicationPolicy().sources.token), startupSource(applicationPolicy().sources.main));
-  const releaseMigrations = resolveReleaseMigrations(startupSource, request.changeAnalysis);
-  const technologyCutover = requiresTechnologyCutover(releaseMigrations);
-  const codegraph = codegraphCutover.requiresCodegraphCutover(releaseMigrations);
+  const releaseMigrations = resolveReleaseMigrations(startupSource, request.changeAnalysis, pluginMetadata.migrations);
+  const technologyCutover = execution.cutover === 'technology';
+  const codegraph = execution.cutover === 'codegraph';
   const offlineCutover = technologyCutover || codegraph;
-  if (codegraph && technologyCutover) throw new Error('Guild B requires an already prepared A predecessor; release technology/room migrations in A first');
-  const requiresDesignImageRetirement = releaseMigrations.some(item => item.filePath === applicationPolicy().migrationRules.designRetirement);
-  assertJpaSchemaMigrationCoverage(projectRoot, gitCommit, request.changeAnalysis, releaseMigrations);
+  const requiresDesignImageRetirement = includeStackDeploy && execution.deploy.includes('retire-design-image-settings-file');
   const releaseImpactAssessment = resolveReleaseImpactAssessment(
     projectRoot,
     gitCommit,
@@ -271,7 +272,25 @@ function createBoundPlan(projectRoot, request, env = process.env) {
     [...(pluginMetadata?.units.map(unit=>unit.id)||[]),...applicationPolicy().runtimeChecks.map(check=>check.id)],
     startupSource
   );
-  const requiredChecks = new Set(releaseImpactAssessment?.requiredChecks.map(check => check.stepKey));
+  gameExecution.checkSelection(execution, releaseImpactAssessment);
+  for (const guard of execution.admission.guards) {
+    switch (guard) {
+      case 'cutover-contract':
+        if (technologyCutover !== Boolean(requiresTechnologyCutover(releaseMigrations))
+            || codegraph !== Boolean(codegraphCutover.requiresCodegraphCutover(releaseMigrations)))
+          throw Error('master 切换指令与迁移前置条件冲突');
+        break;
+      case 'jpa-schema':
+        assertJpaSchemaMigrationCoverage(projectRoot, gitCommit, request.changeAnalysis, releaseMigrations);
+        break;
+      case 'database-impact':
+        if (releaseImpactAssessment.coveredRuntimePaths.some(isDatabaseRelatedRuntimePath)
+            && releaseImpactAssessment.databaseImpact === 'none')
+          throw Error('检测到数据库相关代码或迁移变化，databaseImpact 不得为 none');
+        break;
+      default: throw Error('未知准入门禁 ' + guard);
+    }
+  }
   if (codegraph && (!releaseImpactAssessment || ['verify-codegraph-prerequisites', 'codegraph-offline-cutover'].some(
     key => !releaseImpactAssessment.requiredChecks.some(item => item.stepKey === key)))) {
     throw new Error('Guild B requires CodeGraph prerequisites and offline cutover checks');
@@ -284,20 +303,15 @@ function createBoundPlan(projectRoot, request, env = process.env) {
     item => item.stepKey === 'retire-design-image-settings-file')) {
     throw new Error('生图配置数据库迁移必须选择旧文件备份与切换后清理检查');
   }
-  const requiresSmtpSenderCheck = Boolean(releaseImpactAssessment
-    && releaseImpactAssessment.requiredChecks.some(item => item.stepKey === 'verify-game-smtp-sender'));
+  const requiresSmtpSenderCheck = requiredChecks.has('verify-game-smtp-sender');
   const productionMailIdentity = requiresSmtpSenderCheck
     ? resolveProductionMailIdentity(startupSource('src/main/resources/application.properties', true))
     : null;
-  const requiresSteamRuntime = Boolean(releaseImpactAssessment
-    && releaseImpactAssessment.requiredChecks.some(item => item.stepKey === 'verify-game-steam-runtime'));
-  const requiresEmergencyRuntime = Boolean(releaseImpactAssessment
-    && releaseImpactAssessment.requiredChecks.some(item => item.stepKey === 'verify-game-emergency-guard-runtime'));
+  const requiresSteamRuntime = requiredChecks.has('verify-game-steam-runtime');
+  const requiresEmergencyRuntime = requiredChecks.has('verify-game-emergency-guard-runtime');
   const gitUpdate = gitUpdateStep(gitBranch, gitCommit);
-  const requiresTomcatImage = Boolean(releaseImpactAssessment
-    && releaseImpactAssessment.requiredChecks.some(item => item.stepKey === 'verify-game-tomcat-image'));
-  const requiresTomcatRuntime = Boolean(releaseImpactAssessment
-    && releaseImpactAssessment.requiredChecks.some(item => item.stepKey === 'verify-game-tomcat-runtime'));
+  const requiresTomcatImage = requiredChecks.has('verify-game-tomcat-image');
+  const requiresTomcatRuntime = requiredChecks.has('verify-game-tomcat-runtime');
   if (requiresTomcatImage !== requiresTomcatRuntime) {
     throw new Error('Tomcat安全升级必须同时选择镜像和生产版本检查');
   }
@@ -328,7 +342,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       validation: `APP_TAG=${appTag}, image=${imageTag}`,
       actionType: 'local-check'
     }),
-    releaseStep({
+    ...(requiredChecks.has('validate-game-static-delivery-prerequisites') ? [releaseStep({
       key: 'validate-game-static-delivery-prerequisites',
       title: '校验登录验收运行条件',
       summary: '在代码切换、耗时测试和所有生产动作前确认登录验收条件，并用现有清单中的真实对象检查双前置已加载本地内容寻址路由',
@@ -339,8 +353,8 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       validation: '必须输出 game_static_delivery_browser=PASS、game_static_delivery_prerequisites=PASS 和两台 gateway_static_route_preflight=PASS，令牌内容不得写入命令、日志或发布历史',
       actionType: 'local-check',
       executable: true
-    }),
-    ...(includeStackDeploy&&!offlineCutover ? [releaseStep({
+    })] : []),
+    ...(requiredChecks.has('validate-game-release-resources') && includeStackDeploy&&!offlineCutover ? [releaseStep({
       key:'validate-game-release-resources',title:'校验游戏切换资源准入',
       summary: '耗时构建前只读确认现有可用内存达到2GiB',
       command: remoteSshCommand(remoteImageTarget, remoteBashScriptCommand([
@@ -388,8 +402,8 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       summary: '确认当前候选干净且包含当前 Catalog 升级声明；SSO 由镜像与运行合同验证',
       command: chainPowerShellCommands([
         sourceCleanPowerShellCommand('gameReleaseChanges', [
-          ...GAME_RUNTIME_PATHS,
-          ...GAME_RUNTIME_PREFIXES.map(prefix => prefix.replace(/\/$/, ''))
+          ...execution.scope.paths,
+          ...execution.scope.prefixes.map(prefix => prefix.replace(/\/$/, ''))
         ]),
         `git grep -n -E ${shellToken(`${applicationPolicy().catalog.marker}[[:space:]]*=[[:space:]]*${catalogSchemaVersion};`)} HEAD -- ${shellToken(applicationPolicy().sources.catalog)}`
       ]),
@@ -560,7 +574,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       actionType: 'local-check',
       executable: true
     }));
-    if (remoteImageTarget.host === '92.113.124.185') {
+    if (requiredChecks.has('game-prd2-migration-readiness')) {
       steps.push(releaseStep({
         key: 'game-prd2-migration-readiness',
         title: '验证 Prd2 迁移发布门禁',
@@ -723,7 +737,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
             config.stackName,
             config.containerName,
             imageTag,
-            releaseMigrations
+            releaseMigrations, execution.cutover
           )
         )),
         validation: `迁移必须来自目标镜像 /app/migrations，镜像清单、目标提交 SHA256 和脚本实际 SHA256 必须一致；生产应用角色必须与核心表 owner 一致，public 表和序列 owner 漂移必须为 0：${releaseMigrations.map(item => item.filePath).join(', ')}`,
@@ -737,7 +751,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       title: '发布前 CheckList 总验收',
       summary: '在切换生产编排前统一验证目标镜像、当前服务、备份校验和、数据库迁移回执和回滚入口',
       command: remoteSshCommand(remoteImageTarget, remoteBashScriptCommand(
-        gamePreDeployChecklistCommand(remoteComposeDir, config.stackName, config.containerName, imageTag, releaseMigrations, startupContract, formalComposeSource, appTag)
+        gamePreDeployChecklistCommand(remoteComposeDir, config.stackName, config.containerName, imageTag, releaseMigrations, startupContract, formalComposeSource, appTag, execution.cutover)
       )),
       validation: 'CheckList 所有项目必须输出 PASS，任一项目失败时禁止更新 Compose 和执行热滚',
       actionType: 'remote-check',
@@ -797,18 +811,8 @@ function createBoundPlan(projectRoot, request, env = process.env) {
         'available_kb=$(awk "/^MemAvailable:/ {print \\$2}" /proc/meminfo)',
         '[ "$available_kb" -ge 2097152 ] || { echo "ERROR: memory headroom changed before game cutover: ${available_kb}kB"; exit 1; }',
         ...(!offlineCutover?[deploymentTransaction.transactionCommand('attempt',remoteComposeDir,gameServiceName(config.stackName,config.containerName),imageTag,deploymentTransactionId)]:[]),
-        'if [ -f "$backup_dir/paused-retry-baseline.json" ]; then',
-        `target_image=${shellToken(imageTag)}`,
-        'candidate_startup_compose=$(mktemp)',
-        'trap \'rm -f "$candidate_startup_compose"\' EXIT',
-        'docker compose -p "$service_name" -f docker-compose.yml config --format json > "$candidate_startup_compose"',
-        ...(startupContract ? gameStartupContractCommands(startupContract, true) : ['echo "ERROR: paused retry requires candidate startup contract"; exit 1']),
-        gameRetryBaselineCommand('deploy', '"$candidate_startup_compose"'),
-        'rm -f "$candidate_startup_compose"',
-        'trap - EXIT',
-        'else',
+        'test ! -e "$backup_dir/paused-retry-baseline.json" || { echo "ERROR: retry not authorized"; exit 1; }',
         `docker stack deploy -c docker-compose.yml ${shellToken(config.stackName)}`,
-        'fi',
         `replicas_after_submit=$(docker service inspect "$service_name" --format '{{.Spec.Mode.Replicated.Replicas}}')`,
         `[ "$replicas_after_submit" -eq 1 ] || { echo "ERROR: deploy submitted an invalid replica count: $replicas_after_submit"; exit 1; }`,
         ...(offlineCutover ? ['echo game_stack_deploy_guard=PASS offline_cutover=true replicas=$replicas_after_submit'] : [
@@ -833,7 +837,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
     steps.push(releaseStep({
       key: 'commit-game-cutover',
       title: '进入新版本观察期',
-      summary: '等待目标版本全部健康且旧版本运行任务归零，开始全链路观察和致命故障判定',
+      summary: '等待目标版本全部健康且旧版本运行任务归零，开始执行清单指定的验收',
       command: remoteSshCommand(remoteImageTarget,
         remoteBashScriptCommand(finalRuntimeCheckCommand(
           config.stackName,
@@ -842,7 +846,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
           appTag,
           {requireUpdateCompleted: false, successMarker: 'game_cutover_observation=PASS'}
         ))),
-      validation: `服务镜像和 IMAGE_TAG 必须为 ${imageTag}，目标副本全部健康且旧版本运行任务为零；完成后仅允许全链路致命故障触发回退`,
+      validation: `服务镜像和 IMAGE_TAG 必须为 ${imageTag}，目标副本全部健康且旧版本运行任务为零；失败时按清单保留现场`,
       actionType: 'remote-check',
       executable: true,
       cutoverCommit: true,
@@ -876,7 +880,7 @@ function createBoundPlan(projectRoot, request, env = process.env) {
         actionType: 'remote-check', executable: true, finalCheck: true, timeoutSeconds: 120
       }));
     }
-    if (remoteImageTarget.host === '92.113.124.185') {
+    if (requiredChecks.has('game-prd2-runtime-contract')) {
       steps.push(releaseStep({
         key: 'game-prd2-runtime-contract',
         title: '验证 Prd2 登录、支付、调度与监控合同',
@@ -983,59 +987,6 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       validation:'application_runtime_check=PASS id='+check.id,actionType:'remote-check',executable:true,finalCheck:true,
       timeoutSeconds:check.timeoutSeconds+15
     }));
-    steps.push(releaseStep({
-      key:'game-config-compensation',title:'复核提交边界并补偿候选编排',
-      summary:'仅在本次事务证明未尝试服务提交且服务、健康旧容器和文件CAS一致时恢复编排；未知结果禁止推断未提交',
-      command:remoteSshCommand(remoteImageTarget,remoteBashScriptCommand([
-        `cd ${shellToken(remoteComposeDir)}`,
-        ...deploymentTransaction.lockCommands(),
-        'backup_dir=$(cat .last-game-release-backup)',
-        deploymentTransaction.transactionCommand('compensate',remoteComposeDir,gameServiceName(config.stackName,config.containerName),imageTag,deploymentTransactionId)
-      ])),
-      validation:'NOT_SUBMITTED_RESTORED才证明配置已补偿；ATTEMPTED保留原服务恢复门禁；UNKNOWN保留现场，不改服务或数据库',
-      actionType:'production',productionAction:true,executable:true,recoveryOnly:true,timeoutSeconds:60
-    }));
-    steps.push(releaseStep({
-      key: 'game-rollback-decision',
-      title: '记录自动回滚最小触发复核',
-      summary: '自动回滚前只读确认目标版本确实不健康、版本不符或仍与旧版本并行运行；证据不足时保留目标版本和现场',
-      command: remoteSshCommand(remoteImageTarget, remoteBashScriptCommand(
-        gameAutomaticRollbackDecisionCommand(config.stackName, config.containerName, imageTag, appTag)
-      )),
-      validation: '只有 automatic_rollback_decision=ROLLBACK_CONFIRMED 才允许执行自动回滚；HOLD_TARGET 和复核异常均保留现场',
-      actionType: 'remote-check',
-      recoveryOnly: true,
-      executable: true
-    }));
-    steps.push(releaseStep({
-      key: 'game-fatal-rollback-decision',
-      title: '复核全链路致命故障',
-      summary: '观察期失败后连续三轮检查双前置、发布器直连、生产主机本地认证业务心跳、数据库读写和目标服务状态',
-      command: gameFatalRollbackDecisionCommand(
-        remoteImageTarget,
-        config.stackName,
-        config.containerName,
-        imageTag,
-        appTag,
-        env),
-      validation: '只有双前置、发布器直连和生产主机本地业务心跳连续三轮全部失败且数据库读写正常，才允许自动回退；单点、未知原因、发布器网络异常和数据库故障均保留目标版本',
-      actionType: 'remote-check',
-      recoveryOnly: true,
-      executable: true,
-      timeoutSeconds: 420
-    }));
-    steps.push(releaseStep({
-      key: 'game-rollback-command',
-      title: '记录游戏回滚命令',
-      summary: '最小触发复核明确确认目标运行态不安全后，自动暂停在售 ADMIN 挂单、恢复发布前 Compose，并等待旧版本重新健康',
-      command: remoteSshCommand(remoteImageTarget, remoteBashScriptCommand(
-        gameAutomaticRollbackCommand(remoteComposeDir, config.stackName, config.containerName)
-      )),
-      validation: '自动恢复必须输出 automatic_rollback_validation=PASS；失败时任务进入 RECOVERY_REQUIRED 并保留现场',
-      actionType: 'local-check',
-      recoveryOnly: true,
-      executable: true
-    }));
   } else {
     steps.push(publishImageStep);
   }
@@ -1061,14 +1012,19 @@ function createBoundPlan(projectRoot, request, env = process.env) {
       validation: '原子CAS回执必须与同一镜像、配置及Secret版本一致，B持续待命',
       actionType: 'production', productionAction: true, executable: true, timeoutSeconds: 180
     });
-    steps.splice(steps.findIndex(step => step.recoveryOnly), 0, acceptanceStep);
+    steps.push(acceptanceStep);
   }
   for(const unit of pluginMetadata?.units||[])if(steps.some(step=>step.key===unit.id))throw new Error('Plugin cannot replace a core step: '+unit.id);
-  assertReleaseImpactPlanCoverage(releaseImpactAssessment, steps, includeStackDeploy,pluginMetadata?.units.map(unit=>unit.id)||[]);
+  for (const step of steps) {
+    if (['read-remote-compose','validate-game-startup-contract','verify-game-standby-candidate','validate-game-database-migration-compatibility',
+      'verify-codegraph-prerequisites','game-steam-preflight'].includes(step.key)) step.safetyRequired = true;
+  }
+  const bound = gameExecution.bind(execution, steps, includeStackDeploy, remoteRehearsal);
+  assertReleaseImpactPlanCoverage(releaseImpactAssessment, bound, includeStackDeploy,pluginMetadata?.units.map(unit=>unit.id)||[]);
 
   return {
     config: {
-      ...config,
+      ...config, execution,
       releaseTarget: 'game',
       releaseTargetLabel: '游戏',
       deploymentMode: 'swarm',
@@ -1104,14 +1060,14 @@ function createBoundPlan(projectRoot, request, env = process.env) {
     dryRun,
     remoteRehearsal,
     dryRunChecks,
-    steps,
+    steps: bound,
     guardrails: [
       remoteRehearsal
         ? '远程前置演练只允许使用 environment=rehearsal 的隔离清单，并在 /tmp/rhospital-release-rehearsal 下创建、删除、恢复后清理对象'
         : '勾选 dry run 时生成命令预览，并只读校验选中功能的当前打包产物',
       '取消 dry run 后会执行本地测试、镜像上传和勾选范围内的远端发布步骤',
       '目标提交新增或修改的 scripts/migration/*.sql 必须存在于目标镜像，并在镜像切换前完成备份、提取、校验和执行',
-      '旧代码回滚前必须暂停所有 ACTIVE 的 ADMIN 挂单，避免旧版交易逻辑继续处理系统库存'
+      '生产写入后失败时，按 game-execution v2 保留现场并停止，禁止自动回滚'
     ]
   };
 }
@@ -1182,39 +1138,6 @@ function applicationNodeCheckCommand(id,args,timeoutSeconds){
     + ` --root ${shellToken(applicationPolicyRoot())} --candidate ${shellToken(applicationPolicyIdentity().candidateCommit)}`
     + ` --check ${shellToken(id)} --policy-hash ${applicationPolicyIdentity().ownedInputHash} --timeout ${timeoutSeconds}`
     + ` --entry-hint ${shellToken(check.entrypoint)} -- ${args.map(shellToken).join(' ')}`;
-}
-
-function gameFatalRollbackDecisionCommand(remoteTarget, stackName, containerName, imageTag, appTag, env = process.env) {
-  const scriptPath = path.resolve(__dirname, '..', 'scripts', 'evaluate-game-fatal-rollback.mjs');
-  const authTokenFile = resolveGameStaticDeliveryAuthTokenFile(env);
-  const host = remoteTarget && remoteTarget.host ? remoteTarget.host : '';
-  const user = remoteTarget && remoteTarget.user ? remoteTarget.user : 'root';
-  const port = remoteTarget && remoteTarget.port ? remoteTarget.port : '22';
-  const keyPath = remoteTarget && remoteTarget.keyPath ? remoteTarget.keyPath : '';
-  if (!host || !keyPath || !authTokenFile) {
-    return `Write-Output ${shellToken('fatal_rollback_reason=missing_controlled_prerequisites')}; Write-Output ${shellToken('fatal_rollback_decision=HOLD_TARGET')}`;
-  }
-  return [
-    `node ${shellToken(scriptPath)}`,
-    `--application-root ${shellToken(applicationPolicyRoot())}`,
-    `--application-candidate ${shellToken(applicationPolicyIdentity().candidateCommit)}`,
-    `--application-policy-hash ${shellToken(applicationPolicyIdentity().ownedInputHash)}`,
-    `--app-tag ${shellToken(appTag)}`,
-    `--auth-token-file ${shellToken(authTokenFile)}`,
-    `--gateway-config ${shellToken(gatewayStaticConfigPath(env))}`,
-    `--timeout-ms 30000`,
-    `--rounds 3`,
-    `--round-delay-ms 5000`,
-    `--remote-host ${shellToken(host)}`,
-    `--remote-user ${shellToken(user)}`,
-    `--remote-port ${shellToken(port)}`,
-    `--remote-key ${shellToken(keyPath)}`,
-    `--origin-host ${shellToken(host)}`,
-    `--origin-port 8190`,
-    `--service-name ${shellToken(gameServiceName(stackName, containerName))}`,
-    `--expected-image ${shellToken(imageTag)}`,
-    `--expected-version ${shellToken(appTag)}`
-  ].join(' ');
 }
 
 function gameStaticAssetRehearsalCommand(imageTag, appTag, rehearsalConfigPath, productionConfigPath, dockerTarget, dockerfile) {
@@ -1644,27 +1567,6 @@ async function diagnoseHistoryEntry(projectRoot, id, env = process.env, options 
   return diagnostics;
 }
 
-async function runCutoverObservation(projectRoot, command, env, onChunk, onHeartbeat, signal, timeoutSeconds, runCommand) {
-  const deadline = Date.now() + timeoutSeconds * 1000;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const remaining = Math.floor((deadline - Date.now()) / 1000);
-    try {
-      return await runCommand(projectRoot, command, env, onChunk, onHeartbeat, signal, Math.max(1, remaining));
-    } catch (error) {
-      const message = String(error.message || '');
-      const transient = /(?:client_loop: send disconnect: Connection reset|ssh: connect to host [^\r\n]+: (?:Connection timed out|Connection refused)|Connection to [^\r\n]+ closed by remote host)/i.test(message);
-      const unavailable = transient || /Permission denied \(publickey\)|Host key verification failed/i.test(message);
-      const fatal = /(?:^|\n)ERROR:|Swarm rollout ended|Swarm rollout did not converge/.test(message);
-      if (error.name === 'CancellationError' || signal?.aborted || !unavailable || fatal) throw error;
-      if (!transient || attempt > 0 || remaining <= 1) {
-        error.cutoverObservationUnknown = true;
-        throw error;
-      }
-      onChunk?.('[READ_ONLY_RETRY] 切换观察连接中断，在原总时限内重新读取一次；不重放部署\n');
-    }
-  }
-}
-
 async function executePlanSteps(projectRoot, request, env = process.env, options = {}) {
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const signal = options.signal;
@@ -1676,8 +1578,8 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
   let currentStepKey = '';
   const stepLogs = {};
   const stepTiming = {};
-  let executionStatus = 'RUNNING';
-  let cutoverStarted = false;
+  const execution = plan.config.execution;
+  let writeStarted = false;
   let cutoverCommitted = false;
   let cutoverCommittedAt = '';
   let recoveryBoundaryEntered = false;
@@ -1698,7 +1600,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
       cutoverCommitted,
       cutoverCommittedAt,
       recoveryBoundaryEntered,
-      status: executionStatus
+      status: 'RUNNING'
     });
   };
   if (plan.dryRun) {
@@ -1791,16 +1693,24 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
           pushStepLog(step.key, '[RECOVERY_BOUNDARY] 生产不可自动恢复的变更即将开始，后续中断需要恢复复核');
           updateStep(step.key, 'running');
         }
-        if (step.key === 'deploy-stack') {
-          cutoverStarted = true;
+        if (execution && step.productionAction && !writeStarted) {
+          if (runGit(projectRoot, ['rev-parse','HEAD']).trim() !== execution.commit
+              || remoteMaster(projectRoot) !== execution.commit) throw Error('写入前 master 或执行目录已变化，请重新预览');
+          const baseline = gameExecution.baseline(readReleaseHistoryAll(projectRoot,env), execution);
+          if (!baseline) throw Error('写入前生产基线证据不可用');
+          writeStarted = true;
+          recoveryBoundaryEntered = true;
+          updateStep(step.key, 'running');
         }
         pushStepLog(step.key, `[RUN] ${step.command}`);
         updateStep(step.key, 'running');
         let capturedCommitOutput = '';
         let pluginOutput='';
         try {
-          const executeCommand = step.key === 'commit-game-cutover' ? runCutoverObservation : runCommand;
-          const returnedOutput=await executeCommand(projectRoot, step.command, env, chunk => {
+          const marker = execution?.results.markers[step.key];
+          let evidence = '';
+          const returnedOutput=await runCommand(projectRoot, step.command, env, chunk => {
+            if (marker) evidence += chunk;
             if(['validate-game-source-impact','validate-forum-source'].includes(step.key))pluginOutput+=chunk;
             if (step.key === 'capture-release-commit') {
               capturedCommitOutput += chunk;
@@ -1817,7 +1727,12 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
               pushStepLog(step.key, `[RUNNING] ${step.title} 已运行 ${elapsedSeconds} 秒，等待命令输出`);
             }
             updateStep(step.key, 'running');
-          }, signal, step.timeoutSeconds, runCommand);
+          }, signal, step.timeoutSeconds);
+          if (marker) gameExecution.evidence(marker, evidence || returnedOutput || '');
+          if (execution && step.key === 'capture-release-commit' && !capturedCommitOutput) capturedCommitOutput = returnedOutput || '';
+          if (execution && step.key === 'capture-release-commit'
+              && capturedCommitOutput.trim().split(/\s+/)[0] !== execution.commit)
+            throw Error('实际检出提交与 master 资材不一致');
           if(['validate-game-source-impact','validate-forum-source'].includes(step.key))runtimePlan.config.pluginValidation=pluginPrefixReport(pluginOutput+'\n'+(returnedOutput||''),plan.releaseTarget,plan);
         } finally {
           if (capturedCommitOutput.trim()) {
@@ -1847,7 +1762,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
           cutoverCommitted = true;
           cutoverCommittedAt = new Date().toISOString();
           pushStepLog(step.key,
-            `[OBSERVING] 新版本已健康接管且旧版本运行任务为零，只有全链路致命故障复核可以触发回退，时间 ${cutoverCommittedAt}`);
+            '[OBSERVING] 切换证据已确认，继续执行 master 声明的验收步骤，时间 ' + cutoverCommittedAt);
         }
         completedStepKeys.push(step.key);
         const durationMs = finishStepTimer(step.key, stepTiming);
@@ -1867,69 +1782,13 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
     pushStepLog(failedStepKey, `${error.name === 'CancellationError' ? 'CANCELLED' : 'ERROR'}: ${error.message}`);
     runtimePlan = markStepStatus(runtimePlan, completedStepKeys, failedStepKey,
       error.name === 'CancellationError' ? 'cancelled' : 'failed', stepLogs, stepTiming);
-    if(plan.releaseTarget==='game'&&!recoveryBoundaryEntered&&!cutoverCommitted&&plan.config.deploymentTransactionId
-        &&(failedStepKey==='update-remote-compose'||completedStepKeys.includes('update-remote-compose'))){
-      const compensation=plan.steps.find(s=>s.key==='game-config-compensation');
-      currentStepKey=compensation.key;startStepTimer(compensation.key,stepTiming);updateStep(compensation.key,'running');
-      let output='';
-      try{
-        const returned=await runCommand(projectRoot,compensation.command,env,chunk=>{
-          output+=chunk;pushStepLog(compensation.key,chunk.trim());updateStep(compensation.key,'running');
-        },null,null,compensation.timeoutSeconds);
-        const outcome=deploymentTransaction.transactionOutcome(output+'\n'+(returned||''),plan.config.deploymentTransactionId);
-        finishStepTimer(compensation.key,stepTiming);
-        if(outcome==='NOT_SUBMITTED_RESTORED'){
-          completedStepKeys.push(compensation.key);updateStep(compensation.key,'done');
-          pushStepLog(compensation.key,'[CONFIG_COMPENSATED] 本次服务提交未发生，编排已按原身份恢复；未执行服务回滚或SQL');
-          runtimePlan=markStepStatus(runtimePlan,completedStepKeys,compensation.key,'done',stepLogs,stepTiming);
-          return {status:error.name==='CancellationError'?'CANCELLED':'ERROR',plan:runtimePlan,logs:logs.slice(),completedStepKeys,
-            submissionOutcome:'NOT_SUBMITTED',configurationCompensated:true,cutoverCommitted:false,recoveryBoundaryEntered:false};
-        }
-        if(outcome!=='ATTEMPTED')throw Error('提交结果未知；补偿未得到完整成功协议');
-        completedStepKeys.push(compensation.key);updateStep(compensation.key,'done');
-        runtimePlan=markStepStatus(runtimePlan,completedStepKeys,compensation.key,'done',stepLogs,stepTiming);
-        cutoverStarted=true;
-      }catch(compensationError){
-        finishStepTimer(compensation.key,stepTiming);
-        pushStepLog(compensation.key,'RECOVERY_REQUIRED: '+compensationError.message+'；禁止推断未提交或执行服务回滚/SQL');
-        runtimePlan=markStepStatus(runtimePlan,completedStepKeys,compensation.key,'failed',stepLogs,stepTiming);
-        return {status:'RECOVERY_REQUIRED',plan:runtimePlan,logs:logs.slice(),completedStepKeys,submissionOutcome:'UNKNOWN',cutoverCommitted,cutoverCommittedAt};
-      }
-    }
-    if (plan.releaseTarget === 'game' && recoveryBoundaryEntered) {
-      pushStepLog(failedStepKey, 'RECOVERY_REQUIRED: 科技格式停写边界已进入，保留备份与现场，禁止自动恢复旧写入者');
-      return {status: 'RECOVERY_REQUIRED', plan: runtimePlan, logs: logs.slice(), completedStepKeys,
-        recoveryBoundaryEntered, cutoverCommitted, cutoverCommittedAt};
-    }
-    if (failedStepKey === 'commit-game-cutover' && error.cutoverObservationUnknown) {
-      pushStepLog(failedStepKey, 'RECOVERY_REQUIRED: 切换只读连接结果未知，保留目标版本，禁止据此自动回滚');
-      return {status: 'RECOVERY_REQUIRED', plan: markStepStatus(runtimePlan, completedStepKeys, failedStepKey,
-        'failed', stepLogs, stepTiming), logs: logs.slice(), completedStepKeys, cutoverCommitted, cutoverCommittedAt};
-    }
-    if (failedStepKey === 'deploy-stack' && plan.config.standbyCandidate) {
-      pushStepLog(failedStepKey, 'RECOVERY_REQUIRED: A候选切换提交结果需要核对，禁止依据目标版本尚未运行自动回滚');
-      return {status: 'RECOVERY_REQUIRED', plan: runtimePlan, logs: logs.slice(),
-        completedStepKeys, cutoverCommitted, cutoverCommittedAt};
-    }
-    if (failedStepKey === 'accept-game-standby-candidate') {
-      pushStepLog(failedStepKey, 'RECOVERY_REQUIRED: B原子标记提交结果需要核对，保持A及上一接管版本，禁止自动回滚');
-      return {status: 'RECOVERY_REQUIRED', plan: runtimePlan, logs: logs.slice(),
-        completedStepKeys, cutoverCommitted, cutoverCommittedAt};
-    }
-    if (plan.releaseTarget === 'game' && cutoverCommitted && error.name === 'CancellationError') {
-      pushStepLog(failedStepKey,
-        'RECOVERY_REQUIRED: 用户取消只停止观察，不构成致命故障证据，保留目标版本和现场');
-      runtimePlan = markStepStatus(runtimePlan, completedStepKeys, failedStepKey,
-        error.name === 'CancellationError' ? 'cancelled' : 'failed', stepLogs, stepTiming);
-      const committedLogs = logs.slice();
-      return {
-        status: 'RECOVERY_REQUIRED',
-        plan: runtimePlan,
-        logs: committedLogs,
-        completedStepKeys,
-        cutoverCommitted,
-        cutoverCommittedAt
-      };
+    if (execution) {
+      const results = execution.results;
+      const status = writeStarted ? results.afterWrite
+        : error.name === 'CancellationError' ? results.cancel : results.failure;
+      logs.push('[MASTER] ' + execution.commit + ' ' + status + ' rollback=' + results.rollback);
+      return {status, plan:runtimePlan, logs, completedStepKeys, cutoverCommitted,
+        cutoverCommittedAt, recoveryBoundaryEntered};
     }
     if (plan.releaseTarget === 'forum' && recoveryBoundaryEntered) {
       pushStepLog(failedStepKey,
@@ -1945,115 +1804,6 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
         recoveryBoundaryEntered
       };
     }
-    const shouldEvaluateRecovery = plan.releaseTarget === 'game' && cutoverStarted;
-    if (shouldEvaluateRecovery) {
-      const fatalEvaluation = cutoverCommitted;
-      const rollbackDecisionStep = plan.steps.find(step => step.key === (fatalEvaluation
-        ? 'game-fatal-rollback-decision'
-        : 'game-rollback-decision'));
-      const rollbackStep = plan.steps.find(step => step.key === 'game-rollback-command');
-      currentStepKey = rollbackDecisionStep.key;
-      startStepTimer(rollbackDecisionStep.key, stepTiming);
-      pushStepLog(rollbackDecisionStep.key, `[CHECK] ${rollbackDecisionStep.title}`);
-      pushStepLog(rollbackDecisionStep.key, `[RUN] ${rollbackDecisionStep.command}`);
-      updateStep(rollbackDecisionStep.key, 'running');
-      let rollbackConfirmed = false;
-      try {
-        const decisionOutput = await runCommand(projectRoot, rollbackDecisionStep.command, env, chunk => {
-          const line = chunk.trim();
-          if (line) {
-            pushStepLog(rollbackDecisionStep.key, line);
-          }
-          refreshStepElapsed(rollbackDecisionStep.key, stepTiming);
-          updateStep(rollbackDecisionStep.key, 'running');
-        }, elapsedSeconds => {
-          refreshStepElapsed(rollbackDecisionStep.key, stepTiming);
-          if (elapsedSeconds % 10 === 0) {
-            pushStepLog(rollbackDecisionStep.key, `[RUNNING] 自动回滚复核已运行 ${elapsedSeconds} 秒`);
-          }
-          updateStep(rollbackDecisionStep.key, 'running');
-        }, null, rollbackDecisionStep.timeoutSeconds || 60);
-        const decisionPrefix = fatalEvaluation ? 'fatal_rollback_decision' : 'automatic_rollback_decision';
-        rollbackConfirmed = String(decisionOutput).includes(`${decisionPrefix}=ROLLBACK_CONFIRMED`);
-        if (!rollbackConfirmed
-            && !String(decisionOutput).includes(`${decisionPrefix}=HOLD_TARGET`)) {
-          throw new Error('自动回滚复核没有返回受支持的决策');
-        }
-        completedStepKeys.push(rollbackDecisionStep.key);
-        const decisionDurationMs = finishStepTimer(rollbackDecisionStep.key, stepTiming);
-        pushStepLog(rollbackDecisionStep.key,
-          `[DONE] ${rollbackDecisionStep.title}，用时 ${formatDurationMs(decisionDurationMs)}`);
-        runtimePlan = markStepStatus(runtimePlan, completedStepKeys, rollbackDecisionStep.key,
-          'done', stepLogs, stepTiming);
-        updateStep(rollbackDecisionStep.key, 'done');
-      } catch (decisionError) {
-        finishStepTimer(rollbackDecisionStep.key, stepTiming);
-        pushStepLog(rollbackDecisionStep.key,
-          `RECOVERY_REQUIRED: 自动回滚复核异常，禁止自动回滚并保留目标现场: ${decisionError.message}`);
-        runtimePlan = markStepStatus(runtimePlan, completedStepKeys, rollbackDecisionStep.key,
-          'failed', stepLogs, stepTiming);
-        const heldLogs = logs.slice();
-        return {
-          status: 'RECOVERY_REQUIRED',
-          plan: runtimePlan,
-          logs: heldLogs,
-          completedStepKeys,
-          cutoverCommitted,
-          cutoverCommittedAt
-        };
-      }
-      if (!rollbackConfirmed) {
-        pushStepLog(rollbackDecisionStep.key,
-          fatalEvaluation
-            ? 'RECOVERY_REQUIRED: 全链路致命故障阈值未满足，保留目标版本和失败现场供复核'
-            : 'RECOVERY_REQUIRED: 目标版本仍满足切换前最小健康条件，保留目标版本和失败现场供复核');
-        runtimePlan = markStepStatus(runtimePlan, completedStepKeys, rollbackDecisionStep.key,
-          'done', stepLogs, stepTiming);
-        const heldLogs = logs.slice();
-        return {
-          status: 'RECOVERY_REQUIRED',
-          plan: runtimePlan,
-          logs: heldLogs,
-          completedStepKeys,
-          cutoverCommitted,
-          cutoverCommittedAt
-        };
-      }
-      currentStepKey = rollbackStep.key;
-      executionStatus = 'RECOVERING';
-      startStepTimer(rollbackStep.key, stepTiming);
-      pushStepLog(rollbackStep.key, `[RECOVER] ${rollbackStep.title}`);
-      pushStepLog(rollbackStep.key, `[RUN] ${rollbackStep.command}`);
-      updateStep(rollbackStep.key, 'running');
-      try {
-        await runCommand(projectRoot, rollbackStep.command, env, chunk => {
-          const line = chunk.trim();
-          if (line) {
-            pushStepLog(rollbackStep.key, line);
-          }
-          refreshStepElapsed(rollbackStep.key, stepTiming);
-          updateStep(rollbackStep.key, 'running');
-        }, elapsedSeconds => {
-          refreshStepElapsed(rollbackStep.key, stepTiming);
-          if (elapsedSeconds % 10 === 0) {
-            pushStepLog(rollbackStep.key, `[RECOVERING] 自动恢复已运行 ${elapsedSeconds} 秒`);
-          }
-          updateStep(rollbackStep.key, 'running');
-        }, null, 960);
-        completedStepKeys.push(rollbackStep.key);
-        const durationMs = finishStepTimer(rollbackStep.key, stepTiming);
-        pushStepLog(rollbackStep.key, `[DONE] 自动恢复完成，用时 ${formatDurationMs(durationMs)}`);
-        runtimePlan = markStepStatus(runtimePlan, completedStepKeys, rollbackStep.key, 'done', stepLogs, stepTiming);
-        const recoveredLogs = logs.slice();
-        return {status: 'ROLLED_BACK', plan: runtimePlan, logs: recoveredLogs, completedStepKeys};
-      } catch (recoveryError) {
-        finishStepTimer(rollbackStep.key, stepTiming);
-        pushStepLog(rollbackStep.key, `RECOVERY_REQUIRED: ${recoveryError.message}`);
-        runtimePlan = markStepStatus(runtimePlan, completedStepKeys, rollbackStep.key, 'failed', stepLogs, stepTiming);
-        const recoveryLogs = logs.slice();
-        return {status: 'RECOVERY_REQUIRED', plan: runtimePlan, logs: recoveryLogs, completedStepKeys};
-      }
-    }
     if (error.name === 'CancellationError') {
       const cancelledLogs = logs.slice();
       const cancelledPlan = runtimePlan;
@@ -2064,7 +1814,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
     return {status: 'ERROR', plan: failedPlan, logs: errorLogs, completedStepKeys};
   }
   return {
-    status: 'EXECUTED',
+    status: execution ? execution.results.complete : 'EXECUTED',
     plan: markCompletedSteps(plan, completedStepKeys, 'done', stepLogs, stepTiming),
     logs,
     completedStepKeys,
@@ -2170,6 +1920,10 @@ function buildHistoryEntry(status, plan, logs, completedStepKeys) {
     id: `${new Date().toISOString()}-${plan.appTag}`,
     createdAt: new Date().toISOString(),
     status,
+    ...(plan.config.execution ? {gameExecution: {version: plan.config.execution.version,
+      baseline:plan.config.execution.baseline.commit, guards:plan.config.execution.admission.guards,
+      instructions:plan.steps.map(step => step.key),
+      commit: plan.config.execution.commit, sha256: plan.config.execution.sha256}} : {}),
     dryRun: plan.dryRun,
     releaseTarget: plan.releaseTarget || 'game',
     releaseTargetLabel: plan.releaseTargetLabel || '游戏',
@@ -2213,6 +1967,7 @@ function buildHistoryEntry(status, plan, logs, completedStepKeys) {
     catalogSchemaVersion: plan.config.catalogSchemaVersion || null,
     diagnostics: buildReleaseDiagnostics({status, plan, logs}),
     stepCount: plan.steps.length,
+    completedStepKeys: [...completedStepKeys],
     completedStepCount: completedStepKeys.length,
     totalDurationMs,
     slowestStep,
@@ -2476,15 +2231,27 @@ function catalogSchemaVersionFromSource(source) {
   return version;
 }
 
+function remoteMaster(projectRoot, gitRunner = spawnSync) {
+  const ref = runGit(projectRoot, ['ls-remote','--exit-code','origin','refs/heads/master'], gitRunner).trim();
+  if (!/^[a-f0-9]{40}\s+refs\/heads\/master$/.test(ref)) throw Error('无法确认游戏远端 master');
+  return ref.slice(0,40);
+}
+
 function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, gitRunner = spawnSync) {
-  const gitBranch = validateGitBranch(request.gitBranch || env.RELEASE_PUBLISHER_GIT_BRANCH || 'origin/master');
+  const game = validateReleaseTarget(request.releaseTarget || 'game') === 'game';
+  if (game && request.gitBranch && !['master','origin/master'].includes(request.gitBranch))
+    throw Error('游戏仅接受 origin/master');
+  const gitBranch = game ? 'origin/master' : validateGitBranch(request.gitBranch || env.RELEASE_PUBLISHER_GIT_BRANCH || 'origin/master');
   const gitCommit = validateGitCommit(request.gitCommit || 'latest');
-  const branchCommit = runGit(projectRoot, ['rev-parse', '--verify', `${gitBranch}^{commit}`], gitRunner).trim();
-  const targetCommit = gitCommit === 'latest'
+  const branchCommit = game ? remoteMaster(projectRoot, gitRunner)
+    : runGit(projectRoot, ['rev-parse','--verify',gitBranch+'^{commit}'], gitRunner).trim();
+  if (game && gitCommit !== 'latest' && gitCommit !== branchCommit) throw Error('游戏提交与远端 master 不一致');
+  const policy = game ? gameExecution.load(projectRoot, branchCommit) : null;
+  const targetCommit = game || gitCommit === 'latest'
     ? branchCommit
     : runGit(projectRoot, ['rev-parse', '--verify', `${gitCommit}^{commit}`], gitRunner).trim();
   // Admission depends on this request's mode, even when its diff is cached.
-  if (gitCommit !== 'latest') {
+  if (!game && gitCommit !== 'latest') {
     const targetAlreadyOnBranch = gitCommandSucceeds(
       projectRoot,
       ['merge-base', '--is-ancestor', targetCommit, branchCommit],
@@ -2504,16 +2271,21 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
 
   const analysisHistoryFile = historyFile(env);
   const historyStat = fs.existsSync(analysisHistoryFile) ? fs.statSync(analysisHistoryFile) : null;
-  const cacheKey = `${path.resolve(projectRoot)}|${gitBranch}|${branchCommit}|${targetCommit}|${analysisHistoryFile}|${historyStat ? `${historyStat.mtimeMs}:${historyStat.size}` : 'missing'}`;
+  const cacheKey = String(game) + `${path.resolve(projectRoot)}|${gitBranch}|${branchCommit}|${targetCommit}|${analysisHistoryFile}|${historyStat ? `${historyStat.mtimeMs}:${historyStat.size}` : 'missing'}`;
   const cached = releaseChangeAnalysisCache.get(cacheKey);
-  if (cached && Date.now() - cached.createdAt < 10000) {
+  if (!game && cached && Date.now() - cached.createdAt < 10000) {
     return cached.analysis;
   }
 
   const history = readReleaseHistoryAll(projectRoot, env);
   const targets = {};
   for (const target of ['game', 'forum']) {
-    const baseline = history.find(entry => isSuccessfulTargetRelease(entry, target));
+    if ((target === 'game') !== game) {
+      targets[target] = {target, changed:false, changedPaths:[], ignoredPaths:[], note:'未请求此目标'};
+      continue;
+    }
+    const baseline = target === 'game' ? gameExecution.baseline(history, policy)
+      : history.find(entry => isSuccessfulTargetRelease(entry, target));
     const baselineCommit = baseline && GIT_COMMIT_PATTERN.test(String(baseline.releaseCommit || ''))
       ? String(baseline.releaseCommit)
       : '';
@@ -2532,15 +2304,15 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
     }
     const direction = releaseDirection(projectRoot, baselineCommit, targetCommit, gitRunner);
     const allPaths = runGit(projectRoot, [
-      'diff', '--name-only', '--diff-filter=ACDMRTUXB', `${baselineCommit}..${targetCommit}`
-    ], gitRunner).split(/\r?\n/).map(value => value.trim()).filter(Boolean);
-    const changedPaths = allPaths.filter(target === 'forum' ? isForumRuntimePath : isGameRuntimePath);
+      'diff', '--name-only', ...(target === 'game' ? ['--no-renames', '-z'] : []), '--diff-filter=ACDMRTUXB', `${baselineCommit}..${targetCommit}`
+    ], gitRunner).split(target === 'game' ? '\0' : /\r?\n/).filter(Boolean);
+    const changedPaths = allPaths.filter(target === 'forum' ? isForumRuntimePath : p => gameExecution.matches(policy.scope,p));
     targets[target] = {
       target,
       baselineCommit,
       baselineTag: String(baseline.appTag || tagFromImage(baseline.imageTag || '')),
       direction,
-      changed: direction === 'forward' && changedPaths.length > 0,
+      changed: direction === (game ? policy.admission.direction : 'forward') && changedPaths.length > 0,
       changedPaths,
       ignoredPaths: allPaths.filter(filePath => !changedPaths.includes(filePath)),
       note: direction === 'same'
@@ -2557,6 +2329,7 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
 
   const changedTargets = ['game', 'forum'].filter(target => targets[target].changed === true);
   const analysis = {
+    ...(game ? {gameExecution: policy} : {}),
     gitBranch,
     requestedCommit: gitCommit,
     targetCommit,
@@ -2567,7 +2340,7 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
       : changedTargets.length > 1 ? 'multiple' : 'none',
     targets
   };
-  releaseChangeAnalysisCache.set(cacheKey, {createdAt: Date.now(), analysis});
+  if (!game) releaseChangeAnalysisCache.set(cacheKey, {createdAt: Date.now(), analysis});
   if (releaseChangeAnalysisCache.size > 20) {
     releaseChangeAnalysisCache.delete(releaseChangeAnalysisCache.keys().next().value);
   }
@@ -2578,7 +2351,7 @@ function clearReleaseChangeAnalysisCache() {
   releaseChangeAnalysisCache.clear();
 }
 
-function resolveReleaseMigrations(source, changeAnalysis) {
+function resolveReleaseMigrations(source, changeAnalysis, declared) {
   const changedPaths = changeAnalysis
     && changeAnalysis.targets
     && changeAnalysis.targets.game
@@ -2590,7 +2363,9 @@ function resolveReleaseMigrations(source, changeAnalysis) {
     .filter(filePath => RELEASE_MIGRATION_PATTERN.test(filePath)))]
     .sort();
 
-  const migrations = migrationPaths.map(filePath => {
+  if (declared.length !== migrationPaths.length || migrationPaths.some(p => !declared.includes(p)))
+    throw Error('game.json 迁移清单与 master 差异不一致');
+  const migrations = declared.map(filePath => {
     if (filePath.split('/').includes('..')) {
       throw new Error(`数据库迁移路径越界: ${filePath}`);
     }
@@ -2606,6 +2381,7 @@ function resolveReleaseMigrations(source, changeAnalysis) {
     };
   });
   const ordered = sortReleaseMigrationsByDependencies(migrations);
+  if (ordered.some((m,i) => m.filePath !== declared[i])) throw Error('game.json 迁移顺序与依赖冲突');
   validateReleaseMigrationOwnership(ordered, migration => source(migration.filePath, true));
   return ordered
     .map(({filePath, sha256, targetReleaseHash, expectedReleaseHash, residentPreflight}) => ({
@@ -2972,11 +2748,6 @@ function assertReleaseImpactRequiredChecks(assessment, target, releaseMigrations
   if (missingBaseChecks.length > 0) {
     throw new Error(`${target} 发版影响评估缺少基础检查: ${missingBaseChecks.join(', ')}`);
   }
-  const databaseRelated = target === 'game'
-    && assessment.coveredRuntimePaths.some(isDatabaseRelatedRuntimePath);
-  if (databaseRelated && assessment.databaseImpact === 'none') {
-    throw new Error('检测到数据库相关代码或迁移变化，databaseImpact 不得为 none');
-  }
   if (target === 'game' && releaseMigrations.length > 0 && !selected.has('apply-database-migrations')) {
     throw new Error('检测到数据库迁移脚本，发版影响评估必须包含 apply-database-migrations');
   }
@@ -3077,50 +2848,11 @@ function isSuccessfulTargetRelease(entry, target) {
   if (inferredTarget !== target) {
     return false;
   }
-  const executed = entry.status === 'EXECUTED';
-  const heldHealthyGameTarget = target === 'game' && isHeldHealthyGameTargetRelease(entry);
-  if (!executed && !heldHealthyGameTarget) {
-    return false;
-  }
-  if (heldHealthyGameTarget) {
-    return true;
-  }
+  if (entry.status !== 'EXECUTED') return false;
   return !Array.isArray(entry.completedStepKeys)
     || entry.completedStepKeys.includes('final-runtime-check');
 }
 
-function isHeldHealthyGameTargetRelease(entry) {
-  if (!entry || entry.status !== 'RECOVERY_REQUIRED' || !Array.isArray(entry.stepSummary)) {
-    return false;
-  }
-  const step = key => entry.stepSummary.find(item => item && item.key === key);
-  const deploy = step('deploy-stack');
-  const cutoverCommit = step('commit-game-cutover');
-  const finalRuntime = step('final-runtime-check');
-  const rollbackDecision = step('game-rollback-decision');
-  const rollbackCommand = step('game-rollback-command');
-  // Source: production execution and supplemental completion receipts for this archived release.
-  const reconciledTarget = entry.id === '2026-11-17T14:08:46.113Z-2026111701'
-    && entry.releaseTarget === 'game' && entry.includeStackDeploy === true
-    && entry.releaseCommit === '8eb540a9f247910007a698ae0f65e8732534aab2'
-    && entry.imageTag === 'hospital-backend:2026111701' && entry.appTag === '2026111701'
-    && deploy?.status === 'done' && cutoverCommit?.status === 'failed'
-    && rollbackCommand?.status === 'failed'
-    && Array.isArray(rollbackCommand.logs)
-    && rollbackCommand.logs.some(line => String(line).includes('ERROR: rollback requires an immutable compatible image'));
-  const decisionEvidence = rollbackDecision && Array.isArray(rollbackDecision.logs)
-    ? rollbackDecision.logs.join('\n')
-    : '';
-  const committedTarget = deploy && deploy.status === 'done'
-    && cutoverCommit && cutoverCommit.status === 'done'
-    && (!rollbackCommand || rollbackCommand.status !== 'done');
-  const legacyHeldTarget = deploy && deploy.status === 'done'
-    && finalRuntime && finalRuntime.status === 'done'
-    && rollbackDecision && rollbackDecision.status === 'done'
-    && (!rollbackCommand || rollbackCommand.status !== 'done')
-    && decisionEvidence.includes('automatic_rollback_decision=HOLD_TARGET');
-  return reconciledTarget || committedTarget || legacyHeldTarget;
-}
 
 function releaseDirection(projectRoot, baselineCommit, targetCommit, gitRunner) {
   if (baselineCommit === targetCommit) {
@@ -3144,11 +2876,6 @@ function gitCommandSucceeds(projectRoot, args, gitRunner = spawnSync) {
   return result.status === 0;
 }
 
-function isGameRuntimePath(filePath) {
-  const normalized = String(filePath || '').replace(/\\/g, '/');
-  return GAME_RUNTIME_PATHS.includes(normalized)
-    || GAME_RUNTIME_PREFIXES.some(prefix => normalized.startsWith(prefix));
-}
 
 function isForumRuntimePath(filePath) {
   return String(filePath || '').replace(/\\/g, '/').startsWith(FORUM_RUNTIME_PREFIX);
@@ -3504,9 +3231,10 @@ function resolveGameStaticDeliveryAuthTokenFile(env = process.env) {
 }
 
 function gatewayStaticConfigPath(env = process.env) {
-  return env.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG
-    ? path.resolve(env.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG)
-    : DEFAULT_GATEWAY_STATIC_CONFIG;
+  const file = env.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG;
+  if (!file || !path.isAbsolute(file) || !fs.statSync(file, {throwIfNoEntry:false})?.isFile())
+    throw Error('game-static 需要外部绝对路径 RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG');
+  return file;
 }
 
 function rehearsalGatewayStaticConfigPath(env = process.env) {
@@ -3604,7 +3332,7 @@ function gameReleaseBackupCommand(remoteComposeDir, stackName, containerName, ex
     'mkdir -p "$backup_dir/database"',
     'cp docker-compose.yml "$backup_dir/docker-compose.yml"',
     '[ ! -f .env ] || cp .env "$backup_dir/.env"',
-    'container_id=$(' + gameRetryBaselineCommand('capture', String(releaseMigrations.length)) + ')',
+    'container_id=$(' + gameRetryBaselineCommand('capture', String(releaseMigrations.length), null) + ')',
     ...gameRecoveryIdentityCommands(releaseMigrations.length),
     '[ -n "$container_id" ] || { echo "ERROR: no healthy game container is available for backup"; exit 1; }',
     ...gameDatabaseContainerResolutionCommands(),
@@ -3612,8 +3340,7 @@ function gameReleaseBackupCommand(remoteComposeDir, stackName, containerName, ex
     'docker cp "$container_id:$container_backup_dir/." "$backup_dir/database/"',
     'docker exec "$container_id" rm -rf "$container_backup_dir"'
   ];
-  commands.push('if [ -f "$backup_dir/paused-retry-baseline.json" ]; then',
-    gameRetryBaselineCommand('verify'), 'fi');
+  commands.push('test ! -e "$backup_dir/paused-retry-baseline.json" || { echo "ERROR: retry not authorized"; exit 1; }');
   commands.push(...bacteriaInventoryBackupCommands(releaseMigrations));
   if (releaseMigrations.some(item => item.filePath === applicationPolicy().migrationRules.designRetirement)) commands.push(
     'legacy_image_settings="$PWD/data/private/design-image.json"',
@@ -3691,10 +3418,10 @@ function gameStartupCandidateCommands(source,imageTag,appTag,contract,verify=fal
   ];
 }
 
-function gamePreDeployChecklistCommand(remoteComposeDir, stackName, containerName, imageTag, releaseMigrations, startupContract, formalComposeSource, appTag) {
+function gamePreDeployChecklistCommand(remoteComposeDir, stackName, containerName, imageTag, releaseMigrations, startupContract, formalComposeSource, appTag, cutover) {
   const serviceName = gameServiceName(stackName, containerName);
-  const codegraph = codegraphCutover.requiresCodegraphCutover(releaseMigrations);
-  const offline = codegraph || requiresTechnologyCutover(releaseMigrations);
+  const codegraph = cutover === 'codegraph';
+  const offline = codegraph || cutover === 'technology';
   return [
     `cd ${shellToken(remoteComposeDir)}`,
     `service_name=${shellToken(serviceName)}`,
@@ -3813,10 +3540,10 @@ function applyGameDatabaseMigrationsCommand(
   stackName,
   containerName,
   imageTag,
-  releaseMigrations
+  releaseMigrations, cutover
 ) {
-  const codegraph = codegraphCutover.requiresCodegraphCutover(releaseMigrations);
-  const offline = codegraph || requiresTechnologyCutover(releaseMigrations);
+  const codegraph = cutover === 'codegraph';
+  const offline = codegraph || cutover === 'technology';
   const applicationOwnershipSql = `
 WITH application_identity AS (
   SELECT to_regrole(:'application_role') AS role_oid
@@ -3960,110 +3687,7 @@ ROLLBACK;
 
 function tradePoolPostDeployCheckCommand(remoteComposeDir,stackName,containerName,expectedVersion){return applicationShellCommands('catalogPostDeploy',{composeDir:shellToken(remoteComposeDir),serviceName:shellToken(gameServiceName(stackName,containerName)),auditCommand:gameDatabaseAuditExecCommand('"$container_id"','verify',expectedVersion),catalogLogs:tradePoolCatalogLogCheckCommands().join('\n')});}
 
-function gameAutomaticRollbackDecisionCommand(stackName, containerName, expectedImage, expectedVersion) {
-  const serviceName = gameServiceName(stackName, containerName);
-  return [
-    `service_name=${shellToken(serviceName)}`,
-    `expected_image=${shellToken(expectedImage)}`,
-    `expected_version=${shellToken(expectedVersion)}`,
-    'service_image=$(docker service inspect "$service_name" --format \'{{.Spec.TaskTemplate.ContainerSpec.Image}}\')',
-    'service_env=$(docker service inspect "$service_name" --format \'{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}\')',
-    'service_version=$(printf "%s\\n" "$service_env" | sed -n \'s/^IMAGE_TAG=//p\' | head -n 1)',
-    'expected_replicas=$(docker service inspect "$service_name" --format \'{{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{else}}1{{end}}\')',
-    'active_target=0',
-    'active_other=0',
-    'while IFS=\'|\' read -r task_image task_state; do',
-    '  [ -n "$task_image" ] || continue',
-    '  case "$task_image" in',
-    '    "$expected_image"|"$expected_image"@*) case "$task_state" in Running*) active_target=$((active_target + 1));; esac ;;',
-    '    *) case "$task_state" in Running*) active_other=$((active_other + 1));; esac ;;',
-    '  esac',
-    'done <<EOF',
-    '$(docker service ps "$service_name" --filter desired-state=running --format \'{{.Image}}|{{.CurrentState}}\')',
-    'EOF',
-    'healthy_target=0',
-    'for container_id in $(docker ps -q --filter "label=com.docker.swarm.service.name=$service_name"); do',
-    '  container_image=$(docker inspect "$container_id" --format \'{{.Config.Image}}\')',
-    '  container_health=$(docker inspect "$container_id" --format \'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}\')',
-    '  container_env=$(docker inspect "$container_id" --format \'{{range .Config.Env}}{{println .}}{{end}}\')',
-    '  container_version=$(printf "%s\\n" "$container_env" | sed -n \'s/^IMAGE_TAG=//p\' | head -n 1)',
-    '  case "$container_image" in',
-    '    "$expected_image"|"$expected_image"@*) if [ "$container_health" = healthy ] && [ "$container_version" = "$expected_version" ]; then healthy_target=$((healthy_target + 1)); fi ;;',
-    '  esac',
-    'done',
-    'image_matches=false',
-    'case "$service_image" in "$expected_image"|"$expected_image"@*) image_matches=true;; esac',
-    'echo "automatic_rollback_evidence image=$service_image version=$service_version expected_replicas=$expected_replicas active_target=$active_target active_other=$active_other healthy_target=$healthy_target"',
-    'if [ "$image_matches" = true ] && [ "$service_version" = "$expected_version" ] && [ "$active_target" -ge "$expected_replicas" ] && [ "$healthy_target" -ge "$expected_replicas" ] && [ "$active_other" -eq 0 ]; then',
-    '  echo automatic_rollback_decision=HOLD_TARGET',
-    'else',
-    '  echo automatic_rollback_decision=ROLLBACK_CONFIRMED',
-    'fi'
-  ];
-}
-
 function tradePoolCatalogLogCheckCommands(){return applicationPolicyText(applicationPolicy().shellChecks.catalogLogs).trimEnd().split('\n');}
-
-function gameAutomaticRollbackCommand(remoteComposeDir, stackName, containerName) {
-  const serviceName = gameServiceName(stackName, containerName);
-  const suspendSql = applicationPolicyText(applicationPolicy().beforeRollbackSql);
-  const suspendSqlEncoded = Buffer.from(`${suspendSql}\n`, 'utf8').toString('base64');
-  return [
-    `cd ${shellToken(remoteComposeDir)}`,
-    `service_name=${shellToken(serviceName)}`,
-    'backup_dir=$(cat .last-game-release-backup)',
-    'test -s "$backup_dir/docker-compose.yml"',
-    '(cd "$backup_dir" && sha256sum -c SHA256SUMS)',
-    ...gameServiceSnapshotCommands('rollback'),
-    ...technologyRollbackGuardCommands(),
-    ...codegraphCutover.rollbackCommands(),
-    'if [ -f "$backup_dir/design-image.json" ] && [ ! -e data/private/design-image.json ]; then mkdir -p data/private && cp "$backup_dir/design-image.json" data/private/design-image.json && chmod 600 data/private/design-image.json; fi',
-    'echo "WARNING: suspending all ACTIVE ADMIN listings before old-code rollback"',
-    ...gameDatabaseContainerResolutionCommands(false),
-    `database_name=${shellToken(GAME_DATABASE_NAME)}`,
-    `printf %s "${suspendSqlEncoded}" | base64 -d | ${gameDatabasePsqlCommand('-f -')}`,
-    ...gameRollbackIdentityCommands(),
-    'rollback_image=$rollback_reference',
-    `rollback_version=$(jq -r '.[0].Spec.TaskTemplate.ContainerSpec.Env[] | select(startswith("IMAGE_TAG=")) | ltrimstr("IMAGE_TAG=")' "$backup_dir/service.inspect.json")`,
-    '[ -n "$rollback_image" ] && [ -n "$rollback_version" ] || { echo "ERROR: rollback image or IMAGE_TAG is missing from live snapshot"; exit 1; }',
-    'if [ -f "$backup_dir/paused-retry-baseline.json" ]; then',
-    gameRetryBaselineCommand('rollback'),
-    'else',
-    ...gameRollbackIdentityCommands('apply'),
-    'fi',
-
-    `rollback_timeout_seconds="${'${RELEASE_PUBLISHER_ROLLBACK_TIMEOUT_SECONDS:-1800}'}"`,
-    'rollback_deadline=$(( $(date +%s) + rollback_timeout_seconds ))',
-    'while true; do',
-    '  service_image=$(docker service inspect "$service_name" --format \'{{.Spec.TaskTemplate.ContainerSpec.Image}}\')',
-    '  service_env=$(docker service inspect "$service_name" --format \'{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}\')',
-    '  service_version=$(printf "%s\\n" "$service_env" | sed -n \'s/^IMAGE_TAG=//p\' | head -n 1)',
-    '  update_state=$(docker service inspect "$service_name" --format \'{{if .UpdateStatus}}{{.UpdateStatus.State}}{{else}}completed{{end}}\')',
-    '  expected_replicas=$(docker service inspect "$service_name" --format \'{{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{else}}1{{end}}\')',
-    '  healthy_count=0',
-    '  for container_id in $(docker ps -q --filter "label=com.docker.swarm.service.name=$service_name"); do',
-    '    container_image=$(docker inspect "$container_id" --format \'{{.Config.Image}}\')',
-    '    container_health=$(docker inspect "$container_id" --format \'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}\')',
-    '    case "$container_image" in "$rollback_image"|"$rollback_image"@*) [ "$container_health" = healthy ] && healthy_count=$((healthy_count + 1)) ;; esac',
-    '  done',
-    '  image_matches=false',
-    '  case "$service_image" in "$rollback_image"|"$rollback_image"@*) image_matches=true ;; esac',
-    '  echo "automatic_rollback_state=$update_state image=$service_image version=$service_version healthy=$healthy_count/$expected_replicas"',
-    '  if [ "$image_matches" = true ] && [ "$service_version" = "$rollback_version" ] && { [ "$update_state" = completed ] || [ "$update_state" = rollback_completed ]; } && [ "$healthy_count" -eq "$expected_replicas" ]; then break; fi',
-    '  case "$update_state" in paused|rollback_paused) echo "ERROR: automatic rollback ended in $update_state"; exit 1 ;; esac',
-    '  [ "$(date +%s)" -lt "$rollback_deadline" ] || { echo "ERROR: automatic rollback did not converge within ${rollback_timeout_seconds} seconds"; exit 1; }',
-    '  sleep 5',
-    'done',
-    ...gameServiceSnapshotCommands('restored'),
-    'if [ -f "$backup_dir/paused-retry-baseline.json" ]; then',
-    'echo "WARNING: observed Compose retained for audit; restored service Spec is the verified healthy baseline"',
-    'else',
-    'cp "$backup_dir/docker-compose.yml" docker-compose.yml',
-    'fi',
-    'echo "game_rollback_completed_from=$backup_dir"',
-    'echo "automatic_rollback_validation=PASS"'
-  ];
-}
 
 function gameSteamPartnerProbeCommands() {
   const script = [
@@ -4884,7 +4508,11 @@ function escapeRegExp(value) {
 }
 
 module.exports = {
-  classifyRuntimePaths(target,files){if(!['game','forum'].includes(target)||!Array.isArray(files))throw new Error('Invalid runtime classification request');return [...new Set(files)].filter(target==='game'?isGameRuntimePath:isForumRuntimePath).sort();},
+  classifyRuntimePaths(target, files, policy) {
+    validateReleaseTarget(target);
+    const scope = target === 'game' ? gameExecution.validate(policy).scope : null;
+    return [...new Set(files)].filter(scope ? p => gameExecution.matches(scope,p) : isForumRuntimePath).sort();
+  },
   gamePrd2RuntimeContractCommands, gameStaticDeliveryCheckCommand, relationsReleaseCheckCommand, tradePoolPostDeployCheckCommand, remoteSshCommand, remoteBashScriptCommand, runPowerShell,
   DEFAULT_REMOTE_COMPOSE_DIR,
   DEFAULT_FORUM_REMOTE_COMPOSE_DIR,

@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "target": "game",
+  "gateway": "game-static",
+  "scope": {
+    "paths": ["Dockerfile", "docker-compose.yml", "entrypoint.sh", "pom.xml"],
+    "prefixes": ["newrelic/", "src/main/", "scripts/migration/"]
+  },
+  "admission": {
+    "direction": "forward",
+    "modes": ["image", "deploy"],
+    "guards": ["cutover-contract", "jpa-schema", "database-impact"],
+    "checks": ["test-game-backend", "verify-game-static-assets-predeploy", "pre-deploy-checklist",
+      "final-runtime-check", "verify-game-static-delivery", "apply-database-migrations"]
+  },
+  "baseline": {"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "EXECUTED", "evidence": "keys-or-summary", "completed": ["final-runtime-check", "verify-game-static-delivery"]},
+  "cutover": "online",
+  "standby": false,
+  "rehearsal": "rehearse-game-static-assets",
+  "prepare": [
+    "git-status-before-update", "validate-release-input", "validate-game-static-delivery-prerequisites",
+    "git-fetch", "git-update", "capture-release-commit", "validate-release-impact-checklist",
+    "validate-game-sso-source", "validate-game-source-impact", "test-game-backend",
+    "build-image", "build-game-static-assets", "validate-game-image"
+  ],
+  "image": ["publish-image"],
+  "deploy": [
+    "resolve-ssh-target", "game-prd2-migration-readiness", "validate-game-release-resources",
+    "read-remote-compose", "game-database-preflight", "validate-game-database-migration-compatibility",
+    "publish-image", "validate-game-startup-contract", "stage-game-static-assets",
+    "verify-game-static-assets-predeploy", "backup-game-release", "apply-database-migrations",
+    "pre-deploy-checklist", "update-remote-compose", "deploy-stack", "commit-game-cutover",
+    "final-runtime-check", "game-prd2-runtime-contract", "verify-game-static-delivery"
+  ],
+  "results": {
+    "command": "exit-zero",
+    "plugin": "release-candidate-validation/v1",
+    "markers": {
+      "game-prd2-migration-readiness": "game_prd2_migration_readiness=PASS",
+      "validate-game-startup-contract": "game_startup_contract=PASS",
+      "commit-game-cutover": "game_cutover_observation=PASS",
+      "final-runtime-check": "rollout_validation=PASS"
+    },
+    "complete": "EXECUTED",
+    "failure": "ERROR",
+    "cancel": "CANCELLED",
+    "interrupt": "INTERRUPTED",
+    "afterWrite": "RECOVERY_REQUIRED",
+    "rollback": "stop",
+    "retry": "stop"
+  }
+}

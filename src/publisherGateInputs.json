@@ -26,6 +26,7 @@
     "src/gameStartupContract.js",
     "src/gameTechnologyFormatCutover.js",
     "src/releaseDiagnostics.js",
+    "src/gameExecution.js",
     "src/releasePlanSources.js",
     "src/releasePublisherCore.js",
     "src/tomcatSecurityCheck.js"
