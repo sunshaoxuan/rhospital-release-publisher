@@ -10,7 +10,7 @@ const vm = require('node:vm');
 process.env.RELEASE_PUBLISHER_TEST_MODE = 'true';
 
 const {
-  createPlan,
+  createPlan: createPlanCore,
   DEFAULT_REMOTE_COMPOSE_DIR,
   DEFAULT_FORUM_REMOTE_COMPOSE_DIR,
   defaultProjectRoot,
@@ -51,14 +51,100 @@ const {
 } = require('../src/releaseFlowAcceptance');
 
 
+const {gameMaterial} = require('./helpers/applicationPolicyFixture');
+const repositories = new Map();
+
+function startOrigin(root,baseline) {
+  runGit(root,['remote','add','origin',root]);
+  const state = {baseline};
+  repositories.set(root,state);
+  fs.writeFileSync(path.join(root,'.git','gateway.json'),'{}');
+  return state;
+}
+
+function declareExecution(root,baseline,assessment,standby=false) {
+  const checks=assessment.requiredChecks.map(c=>c.stepKey);
+  const optional=['verify-game-tomcat-runtime','verify-game-steam-runtime','verify-game-emergency-guard-runtime',
+    'verify-game-smtp-sender','verify-relations-release','verify-tradepool-release','retire-design-image-settings-file'];
+  const material=gameMaterial({baseline,checks,standby,extra:optional.filter(key=>checks.includes(key))});
+  const {deploy,prepare}=material;
+  const before=(id,...steps)=>deploy.splice(deploy.indexOf(id),0,...steps);
+  if(checks.includes('verify-game-tomcat-image'))prepare.push('verify-game-tomcat-image');
+  if(checks.includes('verify-game-steam-runtime'))before('read-remote-compose','game-steam-preflight');
+  if(assessment.coveredRuntimePaths.some(file=>file.endsWith('.sql'))){
+    before('publish-image','validate-game-database-migration-compatibility');
+    before('pre-deploy-checklist','apply-database-migrations');
+  }
+  if(checks.includes('technology-offline-cutover') || checks.includes('codegraph-offline-cutover')){
+    material.cutover=checks.includes('technology-offline-cutover')?'technology':'codegraph';
+    before('apply-database-migrations',...(material.cutover==='codegraph'
+      ? ['verify-codegraph-prerequisites','codegraph-offline-cutover']:['technology-offline-cutover']));
+    deploy.splice(deploy.indexOf('validate-game-release-resources'),1);
+  }
+  fs.writeFileSync(path.join(root,'release/publisher/game-execution.json'),JSON.stringify(material));
+}
+
+// Unit cases provide application inputs. Commit them to an isolated origin before
+// asking the real planner to resolve master and read the actual baseline diff.
+function fixtureRequest(root,request,env) {
+  if (env===process.env) throw Error('Isolated test environment required');
+  if (request.releaseTarget==='forum') return request;
+  let state=repositories.get(root);
+  const impact=path.join(root,'release/release-impact.json');
+  if (!state) {
+    const paths=request.changeAnalysis?.targets?.game?.changedPaths||['src/main/resources/fixture.txt'];
+    const migrations=paths.filter(p=>p.endsWith('.sql'));
+    runGit(root,['init','-b','master']);
+    runGit(root,['add','--','.',...paths.map(p=>':(exclude)'+p),':(exclude)release/release-impact.json']);
+    runGit(root,['-c','user.name=Test','-c','user.email=test@example.com','commit','-m','fixture baseline']);
+    state=startOrigin(root,runGit(root,['rev-parse','HEAD']).trim());
+    for (const file of paths) {
+      const dest=path.join(root,file);
+      if(!fs.existsSync(dest)){fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,'candidate');}
+    }
+    if(!fs.existsSync(impact)) {
+      const checks=gameMaterial({baseline:state.baseline}).admission.checks;
+      if(migrations.length)checks.push('apply-database-migrations');
+      if(request.fixtureCutover==='technology')checks.push('technology-offline-cutover');
+      writeReleaseImpact(root,{assessmentId:'fixture-candidate',checklistDecision:'existing-checks-sufficient',
+        databaseImpact:migrations.length?'schema-change':'none',coveredRuntimePaths:paths,requiredChecks:checks});
+    }
+    state.standby=request.requireStandbyCandidate===true;
+    state.generated=true;
+  }
+  if (state.generated) {
+    const signature=fs.readFileSync(impact,'utf8')+fs.readFileSync(path.join(root,'release/publisher/game.json'),'utf8');
+    if (state.signature!==signature) {
+      declareExecution(root,state.baseline,JSON.parse(fs.readFileSync(impact)).targets.game,state.standby);
+      runGit(root,['add','.']);
+      runGit(root,['-c','user.name=Test','-c','user.email=test@example.com','commit','-m','fixture candidate']);
+      state.head=runGit(root,['rev-parse','HEAD']).trim();
+      state.signature=signature;
+    }
+  }
+  env.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG ||= path.join(root,'.git','gateway.json');
+  env.RELEASE_PUBLISHER_HISTORY_FILE ||= path.join(root,'.git','history.json');
+  if(!fs.existsSync(env.RELEASE_PUBLISHER_HISTORY_FILE)) {
+    fs.writeFileSync(env.RELEASE_PUBLISHER_HISTORY_FILE,JSON.stringify([baselineRecord(state.baseline)]));
+  }
+  return state.generated ? {...request,gitCommit:state.head} : request;
+}
+
+function baselineRecord(commit) {
+  return {id:'fixture-baseline',status:'EXECUTED',releaseTarget:'game',dryRun:false,includeStackDeploy:true,
+    releaseCommit:commit,completedStepKeys:['final-runtime-check']};
+}
+
+function createPlan(root,request,env={}) {
+  return createPlanCore(root,fixtureRequest(root,request,env),env);
+}
+
 async function executePlan(root,request,environment,options={}) {
+  request=fixtureRequest(root,request,environment);
   if(typeof options.runCommand!=='function')return executePlanCore(root,request,environment,options);
   return executePlanCore(root,request,environment,{...options,runCommand:async(...args)=>{
     const output=await options.runCommand(...args);
-    const prefix=mockedPluginPrefix(args[0],args[1]);
-    if(!prefix)return output;
-    const report=JSON.parse(prefix);report.migrationDeclarations=(request.changeAnalysis?.targets?.game?.changedPaths||[]).filter(file=>/^scripts\/migration\/.+\.sql$/.test(file));
-    return JSON.stringify(report)+'\n';
+    return mockedPluginPrefix(args[0],args[1]) || output;
   }});
 }
 
@@ -228,7 +314,7 @@ test('creates dry run command plan without production execution enabled', () => 
   assert.equal(plan.imageTag, 'hospital-backend:2026070702');
   assert.equal(plan.dryRun, true);
   assert.equal(plan.gitBranch, 'origin/master');
-  assert.equal(plan.gitCommit, 'latest');
+  assert.equal(plan.gitCommit,runGit(root,['rev-parse','HEAD']).trim());
   assert.equal(plan.config.catalogSchemaVersion, 20);
   assert.equal(plan.config.executionEnabled, true);
   assert.equal(plan.config.dockerContextResolution.note, '已跳过 Docker context 解析');
@@ -238,8 +324,7 @@ test('creates dry run command plan without production execution enabled', () => 
   assert.ok(plan.steps.some(step => step.key === 'git-fetch'
     && step.command === 'git fetch --prune origin'));
   assert.ok(plan.steps.some(step => step.key === 'git-update'
-    && step.title === '切换到分支最新提交'
-    && step.command === 'git checkout origin/master'));
+    && step.title === '切换到指定提交' && step.command === 'git checkout '+plan.gitCommit));
   assert.ok(plan.steps.some(step => step.key === 'validate-game-sso-source'
     && !step.command.includes('merge-base --is-ancestor')
     && !step.command.includes('git cat-file -e')
@@ -346,7 +431,7 @@ test('creates dry run command plan without production execution enabled', () => 
   assert.ok(plan.steps.some(step => step.key === 'commit-game-cutover'
     && step.cutoverCommit === true
     && step.timeoutSeconds === 1860
-    && step.validation.includes('全链路致命故障触发回退')
+    && step.validation.includes('按清单保留现场')
     && decodedRemoteScript(step.command).includes('game_cutover_observation=PASS')
     && decodedRemoteScript(step.command).includes('active_other_count')
     && decodedRemoteScript(step.command).includes('[ "$update_state" = updating ] || [ "$update_state" = completed ]')));
@@ -440,7 +525,7 @@ test('creates dry run command plan without production execution enabled', () => 
     && step.productionAction
     && step.command.includes('game-static-assets.mjs')
     && step.command.includes('--mode stage')
-    && step.command.includes(path.join('rhospital', 'release', 'game-static-gateways.json'))));
+    && step.command.includes(path.join(root,'.git','gateway.json'))));
   assert.ok(plan.steps.some(step => step.key === 'verify-game-static-assets-predeploy'
     && step.command.includes('--mode verify')
     && step.validation.includes('X-Cache=LOCAL')));
@@ -468,32 +553,7 @@ test('creates dry run command plan without production execution enabled', () => 
     && staticDeliveryIndex < relationsReleaseIndex
     && relationsReleaseIndex < tradePoolIndex,
     'final game verification order must be runtime, static delivery, relations, then trade pool');
-  const gameRollback = plan.steps.find(step => step.key === 'game-rollback-command');
-  const gameRollbackDecision = plan.steps.find(step => step.key === 'game-rollback-decision');
-  assert.ok(gameRollbackDecision);
-  assert.equal(gameRollbackDecision.executable, true);
-  assert.equal(gameRollbackDecision.recoveryOnly, true);
-  const rollbackDecisionScript = decodedRemoteScript(gameRollbackDecision.command);
-  assert.ok(rollbackDecisionScript.includes('automatic_rollback_evidence'));
-  assert.ok(rollbackDecisionScript.includes('automatic_rollback_decision=HOLD_TARGET'));
-  assert.ok(rollbackDecisionScript.includes('automatic_rollback_decision=ROLLBACK_CONFIRMED'));
-  assert.ok(rollbackDecisionScript.includes('active_other'));
-  assert.ok(rollbackDecisionScript.includes('healthy_target'));
-  assert.ok(gameRollback);
-  assert.equal(gameRollback.executable, true);
-  assert.equal(gameRollback.recoveryOnly, true);
-  const rollbackScript = decodedRemoteScript(gameRollback.command);
-  const rollbackScriptTree = decodedScriptTree(gameRollback.command);
-  assert.ok(rollbackScript.includes('base64 -d | docker exec -i'));
-  assert.ok(rollbackScript.includes('psql -X -v ON_ERROR_STOP=1'));
-  assert.ok(rollbackScriptTree.includes("to_regclass('public.t_toilet_market_listing')"));
-  assert.ok(rollbackScriptTree.includes("table_schema='public'"));
-  assert.ok(rollbackScriptTree.includes("column_name='listing_source'"));
-  assert.ok(rollbackScriptTree.includes("listing_source='ADMIN'"));
-  assert.ok(rollbackScriptTree.includes('update t_toilet_market_listing set status='));
-  assert.ok(rollbackScriptTree.includes('automatic_rollback_validation=PASS'));
-  assert.ok(rollbackScript.includes('RELEASE_PUBLISHER_ROLLBACK_TIMEOUT_SECONDS:-1800'));
-  assert.ok(rollbackScriptTree.includes('.last-game-release-backup'));
+  assert.ok(!plan.steps.some(step=>/rollback|compensation/.test(step.key)));
   assertStepType(plan, 'git-status-before-update', 'local-check', false);
   assertStepType(plan, 'git-fetch', 'local-code', false);
   assertStepType(plan, 'git-update', 'local-code', false);
@@ -519,11 +579,7 @@ test('creates dry run command plan without production execution enabled', () => 
   assertStepType(plan, 'verify-game-static-delivery', 'remote-check', false);
   assertStepType(plan, 'verify-relations-release', 'remote-check', false);
   assertStepType(plan, 'verify-tradepool-release', 'remote-check', false);
-  assertStepType(plan, 'game-rollback-decision', 'remote-check', false);
-  assertStepType(plan, 'game-fatal-rollback-decision', 'remote-check', false);
-  assert.ok(plan.steps.find(step => step.key === 'game-fatal-rollback-decision').recoveryOnly);
-  assert.ok(plan.steps.find(step => step.key === 'game-fatal-rollback-decision').command
-    .includes('evaluate-game-fatal-rollback.mjs'));
+  assert.equal(plan.config.execution.results.rollback,'stop');
 });
 
 test('deploy guard blocks stack deploy when rendered compose requests zero replicas', () => {
@@ -717,7 +773,7 @@ function technologyPlanFixture(extraSql = '', paths = ['scripts/migration/202610
       "SET LOCAL statement_timeout = '120s';", `ALTER TABLE t_hospitals ADD COLUMN IF NOT EXISTS tech_fixture_${index} bigint;`,
       index === 1 ? extraSql : '', 'COMMIT;', 'SELECT 1;'].join('\n'));
   }
-  const request = {appTag: '2026101901', dryRun: true, includeStackDeploy: true, gitCommit: 'latest',
+  const request = {fixtureCutover:'technology',appTag: '2026101901', dryRun: true, includeStackDeploy: true, gitCommit: 'latest',
     changeAnalysis: {targets: {game: {changedPaths: paths}}}};
   const env = {RELEASE_PUBLISHER_TEST_MODE: 'true', RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true',
     RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true', RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true',
@@ -742,9 +798,8 @@ test('technology format plan places verified offline backup before DDL and guard
   assert.match(decodedScriptTree(step('apply-database-migrations').command), /assert_no_database_writers/);
   assert.match(decodedScriptTree(step('update-remote-compose').command), /technology-quiesced\.inspect\.json/);
   assert.doesNotMatch(decodedScriptTree(step('deploy-stack').command), /no healthy old container|old healthy container disappeared/);
-  const rollback = decodedScriptTree(step('game-rollback-command').command);
-  assert.ok(rollback.indexOf('technology_rollback_compatibility=PASS') < rollback.indexOf('suspending all ACTIVE ADMIN'));
-  assert.throws(() => createPlan(root, {...request, requireStandbyCandidate: true}, env), /single active writer/);
+  assert.equal(step('game-rollback-command'),undefined);
+  assert.throws(() => createPlan(root, {...request, requireStandbyCandidate: true}, env), /待命策略冲突/);
 });
 
 test('room-only format plan retains stopped-writer guards before migration and rollout', () => {
@@ -761,7 +816,7 @@ test('room-only format plan retains stopped-writer guards before migration and r
   }
   assert.match(script('apply-database-migrations'), /assert_no_database_writers/);
   assert.doesNotMatch(script('apply-database-migrations'), /availability_monitor_pid/);
-  assert.throws(() => createPlan(root, {...request, requireStandbyCandidate: true}, env), /single active writer/);
+  assert.throws(() => createPlan(root, {...request, requireStandbyCandidate: true}, env), /待命策略冲突/);
 });
 
 test('technology stop, migration and post-cutover failures require recovery without old-image rollback', async () => {
@@ -809,7 +864,7 @@ test('orders catalog migrations by declared release hash dependencies', () => {
   const first = migration('20260915_z_first', '0'.repeat(64), firstHash);
   const plan = createPlan(root, {
     appTag: '2026091701', dryRun: true, includeStackDeploy: true, gitCommit: 'latest',
-    changeAnalysis: {targets: {game: {changedPaths: [second, third, first]}}}
+    changeAnalysis: {targets: {game: {changedPaths: [first, second, third]}}}
   }, {
     RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true',
     RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
@@ -827,7 +882,9 @@ test('blocks a JPA schema change when no release migration is present', () => {
   runGit(root, ['add', '.']);
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'baseline']);
   const baseline = runGit(root, ['rev-parse', 'HEAD']).trim();
+  startOrigin(root,baseline);
   fs.writeFileSync(entityPath, 'import jakarta.persistence.Entity;\n@Entity\nclass DemoEntity {\n private Long id;\n private String googleUid;\n}\n', 'utf8');
+  writeReleaseImpact(root,{assessmentId:'fixture-jpa',coveredRuntimePaths:['src/main/java/com/zly/hospital/model/DemoEntity.java'],databaseImpact:'schema-change',checklistDecision:'existing-checks-sufficient'});
   runGit(root, ['add', '.']);
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'schema change']);
   const target = runGit(root, ['rev-parse', 'HEAD']).trim();
@@ -1072,15 +1129,15 @@ test('AI settings migration backs up the old file and retires it after final run
   assert.ok(index('retire-design-image-settings-file') > index('final-runtime-check'));
   assert.match(decodedScriptTree(plan.steps[index('backup-game-release')].command), /cp "\$legacy_image_settings" "\$backup_dir\/design-image\.json"/);
   assert.match(decodedScriptTree(plan.steps[index('retire-design-image-settings-file')].command), /cmp -s "\$backup_dir\/design-image\.json" "\$legacy_image_settings"/);
-  assert.match(decodedScriptTree(plan.steps[index('game-rollback-command')].command), /cp "\$backup_dir\/design-image\.json" data\/private\/design-image\.json/);
+  assert.equal(index('game-rollback-command'),-1);
   writeReleaseImpact(root, {assessmentId:'20260926-ai-missing-check', coveredRuntimePaths:[migrationPath],
     checklistDecision:'checklist-updated', databaseImpact:'schema-change',
     requiredChecks:requiredChecks.filter(key=>key!=='retire-design-image-settings-file')});
   runGit(root, ['add', '.']);
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'missing retirement check']);
   const missing = runGit(root, ['rev-parse', 'HEAD']).trim();
-  assert.throws(()=>createPlan(root, releaseImpactPlanRequest(missing, baseline, [migrationPath], ['release/release-impact.json'])),
-    /生图配置数据库迁移必须选择/);
+  const withoutRetirement=createPlan(root, releaseImpactPlanRequest(missing, baseline, [migrationPath], ['release/release-impact.json']));
+  assert.equal(withoutRetirement.steps.some(step=>step.key==='retire-design-image-settings-file'),false);
 });
 
 test('release plan blocks an administrator-owned table until a later version aligns the application owner', () => {
@@ -1312,7 +1369,7 @@ test('uses the successful release baseline to enforce the committed impact asses
   const baseline = runGit(root, ['rev-parse', 'HEAD']).trim();
   const historyPath = path.join(root, 'impact-history.json');
   fs.writeFileSync(historyPath, `${JSON.stringify([{
-    status: 'EXECUTED',
+    ...baselineRecord(baseline),
     releaseTarget: 'game',
     releaseCommit: baseline,
     appTag: '20260717',
@@ -1668,51 +1725,10 @@ test('reuses an existing production forum image without rebuilding or uploading 
   assert.ok(plan.guardrails.some(rule => rule.includes('不执行源码更新')));
 });
 
-test('creates specified branch latest update plan', () => {
-  const root = tempProject(sampleXml);
-  const plan = createPlan(root, {
-    appTag: '2026070702',
-    dryRun: true,
-    gitBranch: 'origin/release/20260707',
-    gitCommit: 'latest',
-    includeStackDeploy: false
-  }, {
-    RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true',
-    RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
-    RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true'
-  });
-
-  assert.equal(plan.gitBranch, 'origin/release/20260707');
-  assert.equal(plan.gitCommit, 'latest');
-  assert.ok(plan.steps.some(step => step.key === 'git-update'
-    && step.title === '切换到分支最新提交'
-    && step.command === 'git checkout origin/release/20260707'));
-});
-
-test('creates specified branch commit update plan', () => {
-  const root = tempProject(sampleXml);
-  runGit(root, ['init']);
-  runGit(root, ['add', '.']);
-  runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'release source']);
-  const commit = runGit(root, ['rev-parse', 'HEAD']).trim();
-  const plan = createPlan(root, {
-    appTag: '2026070702',
-    dryRun: true,
-    gitBranch: 'origin/release/20260707',
-    gitCommit: commit,
-    includeStackDeploy: false
-  }, {
-    RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true',
-    RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
-    RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true'
-  });
-
-  assert.equal(plan.gitBranch, 'origin/release/20260707');
-  assert.equal(plan.gitCommit, commit);
-  assert.ok(plan.steps.some(step => step.key === 'git-update'
-    && step.title === '切换到指定提交'
-    && step.command === `git checkout ${commit}`
-    && step.validation.includes(`git merge-base --is-ancestor ${commit} origin/release/20260707`)));
+test('rejects non-master game releases for latest and pinned requests', () => {
+  const root=tempProject(sampleXml);
+  for(const gitCommit of ['latest','a'.repeat(40)])
+    assert.throws(()=>createPlanCore(root,{gitBranch:'origin/release/20260707',gitCommit,dryRun:true}),/仅接受 origin/);
 });
 
 test('local branch latest update command is compatible with Windows PowerShell', () => {
@@ -1732,7 +1748,7 @@ test('local branch latest update command is compatible with Windows PowerShell',
   const updateStep = plan.steps.find(step => step.key === 'git-update');
 
   assert.ok(statusStep.command.includes('$LASTEXITCODE'));
-  assert.ok(updateStep.command.includes('$LASTEXITCODE'));
+  assert.equal(updateStep.command,'git checkout '+plan.gitCommit);
   assert.equal(statusStep.command.includes(' && '), false);
   assert.equal(updateStep.command.includes(' && '), false);
 });
@@ -2023,7 +2039,7 @@ test('execute dry run marks every pipeline step checked without mutating files o
     ? step.status === 'pending'
     : step.status === 'dry-run-checked'));
   const history = readReleaseHistory(root, 5, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(history.length, 0);
+  assert.deepEqual(history,[baselineRecord(result.plan.config.execution.baseline.commit)]);
 });
 
 test('remote rehearsal dry run runs only the isolated rehearsal command', async () => {
@@ -2073,7 +2089,7 @@ test('remote rehearsal dry run runs only the isolated rehearsal command', async 
   assert.match(runCommand.commands[0], /--production-config/);
   assert.ok(result.plan.steps.filter(step => step.key !== 'rehearse-game-static-assets' && !step.recoveryOnly)
     .every(step => step.status === 'dry-run-checked'));
-  assert.equal(readReleaseHistory(root, 5, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}).length, 0);
+  assert.deepEqual(readReleaseHistory(root,5,{RELEASE_PUBLISHER_HISTORY_FILE:historyPath}),[baselineRecord(result.plan.config.execution.baseline.commit)]);
 
   assert.throws(() => createPlan(root, {
     appTag: '2026070702',
@@ -2200,7 +2216,7 @@ test('release history extracts multiline stdout chunks and excludes command or u
 
 test('execution buffers Git evidence split inside SHA, CRLF and commit details', async () => {
   const root = tempProject(sampleXml);
-  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const sha = fixtureRequest(root,{includeStackDeploy:false},{}).gitCommit;
   const output = `${sha}\r\n0123456\t2026-10-16 01:02:47 +0900\tRelease candidate\r\n`;
   const fallback = testCommandRunner();
   const runCommand = async (cwd, command, env, onChunk, ...rest) => {
@@ -2256,7 +2272,7 @@ test('execute without dry run runs without a separate environment authorization 
 
   assert.equal(result.status, 'EXECUTED');
   const history = readReleaseHistory(root, 5, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(history.length, 1);
+  assert.equal(history.length, 2);
   assert.equal(history[0].status, 'EXECUTED');
   assert.ok(history[0].completedStepCount > 0);
 });
@@ -2294,7 +2310,7 @@ test('execute errors are written to history with partial progress', async () => 
   assert.ok(failedStep.logs.some(line => line.includes('[RUN] git status')));
   assert.ok(failedStep.logs.some(line => line.includes('ERROR:')));
   const history = readReleaseHistory(root, 5, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(history.length, 1);
+  assert.equal(history.length, 2);
   assert.equal(history[0].status, 'ERROR');
   assert.equal(history[0].completedStepCount, 0);
   assert.ok(Number.isFinite(history[0].totalDurationMs));
@@ -2396,20 +2412,15 @@ test('game guards are repeated at deployment and Stripe authentication is a fina
   assert.match(decodedScriptTree(byKey('validate-game-image').command), /production image contains a Stripe credential override/);
   assert.equal(byKey('game-prd2-runtime-contract').finalCheck, true);
   assert.match(decodedScriptTree(byKey('game-prd2-runtime-contract').command), /game_stripe_authentication=PASS/);
-  const rollback = decodedRemoteScript(byKey('game-rollback-command').command);
-  assert.match(decodedScriptTree(byKey('game-rollback-command').command), /game_service_snapshot=PASS/);
-  assert.ok(rollback.indexOf('python3 -') < rollback.indexOf('WARNING: suspending'));
-  assert.ok(rollback.indexOf('python3 -') < rollback.indexOf('python3 - "$backup_dir" "$service_name" apply'));
-  assert.doesNotMatch(rollback, /docker service update --detach=true --rollback/);
-  assert.doesNotMatch(rollback, /docker stack deploy/);
-  assert.match(rollback, /rollback_completed/);
+  assert.equal(byKey('game-rollback-command'),undefined);
+  assert.match(decodedScriptTree(byKey('deploy-stack').command),/game_service_snapshot=PASS/);
   for (const item of plan.steps.filter(item => item.command && item.command.includes('$remoteScript ='))) {
     const syntax = spawnSync(testBashExecutable(), ['-n'], {input: decodedRemoteScript(item.command), encoding: 'utf8'});
     assert.equal(syntax.status, 0, item.key + ': ' + syntax.stderr);
   }
 });
 
-test('cutover read-only transport retry preserves deployment and unknown-state holds without rollback', async () => {
+test('cutover stops on first transport failure under retry stop', async () => {
   for (const scenario of ['recovers', 'persistent', 'authentication', 'fatal']) {
     const root = tempProject(sampleXml);
     const commands = [];
@@ -2425,6 +2436,7 @@ test('cutover read-only transport retry preserves deployment and unknown-state h
       }
       if (script.includes('python3 - compensate --root')) return `game_deploy_transaction=ATTEMPTED id=${script.match(/--transaction '([a-f0-9-]{36})'/)[1]}\n`;
       if (script.includes('automatic_rollback_evidence')) return 'automatic_rollback_decision=HOLD_TARGET\n';
+      if(command.includes('git rev-parse HEAD'))return repositories.get(root).head;
       onChunk?.('test_command=PASS\n');
       return 'test_command=PASS\n';
     };
@@ -2432,12 +2444,12 @@ test('cutover read-only transport retry preserves deployment and unknown-state h
       RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true', RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
       RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true', RELEASE_PUBLISHER_HISTORY_FILE: path.join(root, 'transport.json')
     }, {runCommand: runner});
-    assert.equal(observations, ['recovers', 'persistent'].includes(scenario) ? 2 : 1, scenario);
-    assert.equal(result.status, scenario === 'recovers' ? 'EXECUTED' : 'RECOVERY_REQUIRED', scenario);
+    assert.equal(observations,1,scenario);
+    assert.equal(result.status,'RECOVERY_REQUIRED',scenario);
     const scripts = commands.map(decodedScriptTree);
     assert.equal(scripts.filter(script => script.includes('game_stack_deploy_guard=PASS')).length, 1, scenario);
     assert.equal(scripts.some(script => script.includes('automatic_rollback_validation=PASS')), false, scenario);
-    assert.equal(scripts.some(script => script.includes('automatic_rollback_evidence')), scenario === 'fatal', scenario);
+    assert.equal(scripts.some(script => script.includes('automatic_rollback_evidence')), false, scenario);
   }
 });
 
@@ -2559,7 +2571,7 @@ test('terminal evidence is persisted before semantic diagnosis and model failure
   assert.equal(result.status, 'EXECUTED');
   assert.equal(result.diagnostics.semantic.code, 'REQUEST_FAILED');
   assert.equal(JSON.stringify(result.diagnostics).includes('test-secret'), false);
-  assert.equal(readReleaseHistory(root, 20, env).length, 1);
+  assert.equal(readReleaseHistory(root, 20, env).length, 2);
   assert.equal(readReleaseHistory(root, 1, env)[0].diagnostics.semantic.code, 'REQUEST_FAILED');
 });
 
@@ -2598,22 +2610,20 @@ test('observing target holds when the fatal full-chain threshold is not met', as
 
   assert.equal(result.status, 'RECOVERY_REQUIRED');
   assert.equal(result.cutoverCommitted, true);
-  assert.match(result.logs.join('\n'), /全链路致命故障阈值未满足/);
+  assert.match(result.logs.join('\n'), /rollback=stop/);
   assert.equal(runCommand.rollbackRuns, 0);
   assert.equal(runCommand.decisionRuns, 0);
-  assert.equal(runCommand.fatalDecisionRuns, 1);
+  assert.equal(runCommand.fatalDecisionRuns,0);
   const history = readReleaseHistory(root, 1, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath})[0];
   assert.equal(history.status, 'RECOVERY_REQUIRED');
   assert.equal(history.stepSummary.find(step => step.key === 'commit-game-cutover').status, 'done');
   assert.equal(history.stepSummary.find(step => step.key === 'verify-tradepool-release').status, 'failed');
-  assert.equal(history.stepSummary.find(step => step.key === 'game-rollback-decision').status, 'pending');
-  assert.equal(history.stepSummary.find(step => step.key === 'game-fatal-rollback-decision').status, 'done');
-  assert.equal(history.stepSummary.find(step => step.key === 'game-rollback-command').status, 'pending');
+  assert.equal(history.stepSummary.some(step=>/rollback|compensation/.test(step.key)),false);
   assert.equal(runCommand.commands.some(command =>
     decodedScriptTree(command).includes('post_release_container_cleanup=PASS')), false);
 });
 
-test('three-round fatal full-chain evidence after cutover permits automatic rollback', async () => {
+test('three-round fatal full-chain evidence after cutover does not authorize automatic rollback', async () => {
   const root = tempProject(sampleXml);
   const historyPath = path.join(root, 'history.json');
   const runCommand = recoveryDecisionTestRunner('ROLLBACK_CONFIRMED');
@@ -2630,13 +2640,13 @@ test('three-round fatal full-chain evidence after cutover permits automatic roll
     RELEASE_PUBLISHER_HISTORY_FILE: historyPath
   }, {runCommand});
 
-  assert.equal(result.status, 'ROLLED_BACK');
-  assert.equal(runCommand.fatalDecisionRuns, 1);
-  assert.equal(runCommand.rollbackRuns, 1);
+  assert.equal(result.status, 'RECOVERY_REQUIRED');
+  assert.equal(runCommand.fatalDecisionRuns, 0);
+  assert.equal(runCommand.rollbackRuns, 0);
   assert.equal(result.plan.steps.find(step => step.key === 'accept-game-standby-candidate').status, 'pending');
 });
 
-test('confirmed unsafe target evidence before cutover commit permits automatic rollback', async () => {
+test('confirmed unsafe target evidence before cutover commit does not authorize automatic rollback', async () => {
   const root = tempProject(sampleXml);
   const historyPath = path.join(root, 'history.json');
   const runCommand = recoveryDecisionTestRunner('ROLLBACK_CONFIRMED', {failAt: 'cutover'});
@@ -2651,10 +2661,10 @@ test('confirmed unsafe target evidence before cutover commit permits automatic r
     RELEASE_PUBLISHER_HISTORY_FILE: historyPath
   }, {runCommand});
 
-  assert.equal(result.status, 'ROLLED_BACK');
-  assert.equal(result.cutoverCommitted, undefined);
-  assert.equal(runCommand.rollbackRuns, 1);
-  assert.equal(runCommand.decisionRuns, 1);
+  assert.equal(result.status, 'RECOVERY_REQUIRED');
+  assert.equal(result.cutoverCommitted, false);
+  assert.equal(runCommand.rollbackRuns, 0);
+  assert.equal(runCommand.decisionRuns, 0);
 });
 
 test('rollback decision check failure before cutover commit preserves the target', async () => {
@@ -2673,9 +2683,9 @@ test('rollback decision check failure before cutover commit preserves the target
   }, {runCommand});
 
   assert.equal(result.status, 'RECOVERY_REQUIRED');
-  assert.match(result.logs.join('\n'), /复核异常，禁止自动回滚/);
+  assert.match(result.logs.join('\n'), /rollback=stop/);
   assert.equal(runCommand.rollbackRuns, 0);
-  assert.equal(runCommand.decisionRuns, 1);
+  assert.equal(runCommand.decisionRuns, 0);
 });
 
 test('default A-only formal release succeeds without any B helper and keeps core safety checks', async () => {
@@ -2706,10 +2716,8 @@ test('default A-only formal release succeeds without any B helper and keeps core
   assert.equal(result.plan.steps.find(step => step.key === 'build-image').command.includes('--iidfile'), false);
   assert.match(decodedRemoteScript(result.plan.steps.find(step => step.key === 'deploy-stack').command), /docker stack deploy/);
   assert.equal(readReleaseHistory(root, 1, env)[0].standbyCandidate, null);
-  assert.equal(createPlan(root, {appTag: 'primary-only', includeStackDeploy: true,
-    requireStandbyCandidate: false}, env).config.standbyCandidate, null);
-  assert.throws(() => createPlan(root, {appTag: 'primary-only', includeStackDeploy: true,
-    requireStandbyCandidate: 'false'}, env), /requireStandbyCandidate/);
+  assert.throws(()=>createPlan(root,{appTag:'primary-only',includeStackDeploy:true},env),/基线/);
+  assert.throws(()=>createPlan(root,{appTag:'primary-only',includeStackDeploy:true,requireStandbyCandidate:'false'},{}),/requireStandbyCandidate/);
 });
 
 test('fixture teardown retries transient permission errors without suppressing persistent failures', async () => {
@@ -2799,7 +2807,7 @@ test('B gate failure prevents A Compose changes and leaves acceptance pending', 
     return delegate(...args);
   };
   const result = await executePlan(root, {appTag: 'dual-node', dryRun: false, includeStackDeploy: true, requireStandbyCandidate: true}, env, {runCommand: runner});
-  assert.equal(result.status, 'ERROR');
+  assert.equal(result.status, 'RECOVERY_REQUIRED');
   for (const key of ['update-remote-compose', 'deploy-stack', 'accept-game-standby-candidate']) {
     assert.equal(result.plan.steps.find(step => step.key === key).status, 'pending');
   }
@@ -2814,8 +2822,7 @@ test('ambiguous B acceptance requires recovery and never invokes A rollback', as
   const runCommand = async (cwd, command, currentEnv, onChunk) => {
     calls.push(command);
     if (command.includes('game-standby-candidate.cjs') && / accept(?:;|\s)/.test(command)) throw new Error('lost CAS receipt');
-    if (onChunk) onChunk('mock=PASS');
-    return 'mock=PASS';
+    return testCommandRunner()(cwd,command,currentEnv,onChunk);
   };
   const result = await executePlan(root, {appTag: 'dual-node', dryRun: false, includeStackDeploy: true, requireStandbyCandidate: true}, env, {runCommand});
   assert.equal(result.status, 'RECOVERY_REQUIRED');
@@ -2833,8 +2840,7 @@ test('cutover helper refusal or lost submission receipt never rolls back an unto
   const runner = async (cwd, command, currentEnv, onChunk) => {
     commands.push(command);
     if (command.includes('game-standby-candidate.cjs') && / cutover(?:;|\s)/.test(command)) throw new Error('B guard refused submission');
-    if (onChunk) onChunk('mock=PASS');
-    return 'mock=PASS';
+    return testCommandRunner()(cwd,command,currentEnv,onChunk);
   };
   const result = await executePlan(root, {appTag: 'dual-node', dryRun: false, includeStackDeploy: true, requireStandbyCandidate: true}, env, {runCommand: runner});
   assert.equal(result.status, 'RECOVERY_REQUIRED');
@@ -2979,16 +2985,9 @@ test('full-flow acceptance rejects execution without the isolated safety flag', 
 test('release history supports pagination and deletion', () => {
   const root = tempProject(sampleXml);
   const historyPath = path.join(root, 'history.json');
+  const plan = createPlan(root,{appTag:'2026070701',dryRun:true,includeStackDeploy:false},{});
   for (let index = 1; index <= 12; index += 1) {
-    const plan = createPlan(root, {
-      appTag: `20260707${String(index).padStart(2, '0')}`,
-      dryRun: true,
-      includeStackDeploy: false
-    }, {
-      RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE: 'true',
-      RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
-      RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true'
-    });
+    plan.appTag='20260707'+String(index).padStart(2,'0');
     appendReleaseHistory(root, buildHistoryEntry('DRY_RUN', plan, [], []), {
       RELEASE_PUBLISHER_HISTORY_FILE: historyPath
     });
@@ -3018,8 +3017,12 @@ test('rejects invalid app tag', () => {
 
 test('detects deployable target changes and blocks unchanged or rollback releases', () => {
   const root = tempGitProject();
+  runGit(root,['branch','-M','master']);
   const branch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const baseline = runGit(root, ['rev-parse', 'HEAD']).trim();
+  startOrigin(root,baseline);
+  fs.mkdirSync(path.join(root,'release/publisher'),{recursive:true});
+  fs.writeFileSync(path.join(root,'release/publisher/game-execution.json'),JSON.stringify(gameMaterial({baseline})));
   const historyPath = path.join(root, 'history.json');
   const history = [
     {
@@ -3031,7 +3034,7 @@ test('detects deployable target changes and blocks unchanged or rollback release
       includeStackDeploy: true
     },
     {
-      status: 'EXECUTED',
+      ...baselineRecord(baseline),
       releaseTarget: 'game',
       releaseCommit: baseline,
       appTag: '20260716',
@@ -3046,14 +3049,14 @@ test('detects deployable target changes and blocks unchanged or rollback release
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'forum change']);
 
   const forumOnly = analyzeReleaseChanges(root, {
-    gitBranch: branch,
+    releaseTarget:'forum',gitBranch: branch,
     gitCommit: 'latest'
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
   assert.deepEqual(forumOnly.changedTargets, ['forum']);
   assert.equal(forumOnly.recommendedTarget, 'forum');
   assert.deepEqual(forumOnly.targets.forum.changedPaths, ['integrations/flarum/Dockerfile']);
   assert.equal(assertReleaseTargetChanged(forumOnly, 'forum', 'build'), true);
-  assert.throws(() => assertReleaseTargetChanged(forumOnly, 'game', 'build'), /没有游戏运行文件变化/);
+  assert.equal(forumOnly.targets.game.changed,false);
 
   fs.mkdirSync(path.join(root, 'src', 'main'), {recursive: true});
   fs.writeFileSync(path.join(root, 'src', 'main', 'runtime.txt'), 'game\n', 'utf8');
@@ -3063,58 +3066,34 @@ test('detects deployable target changes and blocks unchanged or rollback release
     gitBranch: branch,
     gitCommit: 'latest'
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.deepEqual(both.changedTargets, ['game', 'forum']);
-  assert.equal(both.recommendedTarget, 'multiple');
+  assert.deepEqual(both.changedTargets,['game']);
+  assert.equal(both.recommendedTarget,'game');
 
   const latestCommit = runGit(root, ['rev-parse', 'HEAD']).trim();
   fs.writeFileSync(historyPath, `${JSON.stringify(history.map(entry => ({...entry, releaseCommit: latestCommit})), null, 2)}\n`, 'utf8');
-  const rollback = analyzeReleaseChanges(root, {
-    gitBranch: branch,
-    gitCommit: baseline
-  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(rollback.targets.game.direction, 'rollback');
-  assert.throws(() => assertReleaseTargetChanged(rollback, 'game', 'build'), /已阻止降级发布/);
-  assert.equal(assertReleaseTargetChanged(rollback, 'forum', 'reuse'), true);
+  assert.throws(()=>analyzeReleaseChanges(root,{gitBranch:branch,gitCommit:baseline},
+    {RELEASE_PUBLISHER_HISTORY_FILE:historyPath}),/远端 master 不一致/);
+  assert.throws(()=>analyzeReleaseChanges(root,{gitBranch:branch},
+    {RELEASE_PUBLISHER_HISTORY_FILE:historyPath}),/基线/);
+  assert.equal(assertReleaseTargetChanged(forumOnly,'forum','reuse'),true);
 });
 
-test('reconciles only the archived healthy game release and retains later successful baselines', () => {
-  const root = tempGitProject();
-  const previous = '1aa70d92350f8dacbd4fd2895fcd251a4bb893a9';
-  const recovered = '8eb540a9f247910007a698ae0f65e8732534aab2';
-  const candidate = '85b50f028' + 'f'.repeat(31);
-  const skippedPath = 'src/main/resources/bacteria-level-validator.js';
-  const reconciled = {
-    id: '2026-11-17T14:08:46.113Z-2026111701', appTag: '2026111701',
-    imageTag: 'hospital-backend:2026111701', releaseCommit: recovered,
-    includeStackDeploy: true, releaseTarget: 'game', status: 'RECOVERY_REQUIRED',
-    stepSummary: [
-      {key: 'deploy-stack', status: 'done'},
-      {key: 'commit-game-cutover', status: 'failed'},
-      {key: 'game-rollback-command', status: 'failed', logs: ['ERROR: rollback requires an immutable compatible image']}
-    ]
-  };
-  const successful = {status: 'EXECUTED', releaseTarget: 'game', releaseCommit: previous, includeStackDeploy: true};
-  const git = (_bin, args) => ({status: 0, stdout: args[0] === 'rev-parse'
-    ? candidate : args[0] === 'diff' && args.at(-1).startsWith(previous) ? skippedPath : ''});
-  const scenarios = [
-    {entries: [reconciled, successful], baseline: recovered, paths: []},
-    {entries: [{...reconciled, releaseCommit: candidate}, successful], baseline: previous, paths: [skippedPath]},
-    {entries: [{...reconciled, stepSummary: reconciled.stepSummary.slice(0, 2)}, successful], baseline: previous, paths: [skippedPath]},
-    {entries: [{...successful, releaseCommit: candidate}, reconciled], baseline: candidate, paths: []}
-  ];
-  for (const [index, scenario] of scenarios.entries()) {
-    const file = path.join(root, 'reconciliation-' + index + '.json');
-    const history = JSON.stringify(scenario.entries);
-    fs.writeFileSync(file, history);
-    const analysis = analyzeReleaseChanges(root, {}, {RELEASE_PUBLISHER_HISTORY_FILE: file}, git);
-    assert.equal(analysis.targets.game.baselineCommit, scenario.baseline);
-    assert.deepEqual(analysis.targets.game.changedPaths, scenario.paths);
-    assert.equal(fs.readFileSync(file, 'utf8'), history);
-  }
+test('historical exceptions cannot override a declared baseline or an unresolved recovery', () => {
+  const {baseline}=require('../src/gameExecution');
+  const commit='8eb540a9f247910007a698ae0f65e8732534aab2';
+  const material=gameMaterial({baseline:commit});
+  const recovery={...baselineRecord(commit),status:'RECOVERY_REQUIRED',id:'2026-11-17T14:08:46.113Z-2026111701'};
+  const prior=baselineRecord('b'.repeat(40));
+  const records=[recovery,prior], copy=structuredClone(records);
+  assert.throws(()=>baseline(records,material),/恢复/);
+  assert.deepEqual(records,copy);
+  assert.throws(()=>baseline([prior],material),/基线/);
+  assert.equal(baseline([baselineRecord(commit),...records],material).releaseCommit,commit);
 });
 
-test('allows a dry-run pre-push plan for a proposed fast-forward commit', () => {
+test('only forum may preview a proposed fast-forward outside master', () => {
   const root = tempGitProject();
+  runGit(root,['branch','-M','master']);runGit(root,['remote','add','origin',root]);
   const branch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const baseline = runGit(root, ['rev-parse', 'HEAD']).trim();
   const historyPath = path.join(root, 'history.json');
@@ -3138,16 +3117,17 @@ test('allows a dry-run pre-push plan for a proposed fast-forward commit', () => 
     gitBranch: branch,
     gitCommit: target,
     dryRun: true
-  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), /不能从该分支快进/);
+  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), /远端 master 不一致/);
 
   const analysis = analyzeReleaseChanges(root, {
+    releaseTarget:'forum',
     gitBranch: branch,
     gitCommit: target,
     dryRun: true,
     allowProposedFastForward: true
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
   assert.equal(analysis.targetCommit, target);
-  assert.equal(analysis.targets.game.direction, 'forward');
+  assert.equal(analysis.gitBranch,branch);
 
   for (const releaseTarget of ['game', 'forum']) {
     for (const options of [
@@ -3160,18 +3140,18 @@ test('allows a dry-run pre-push plan for a proposed fast-forward commit', () => 
     ]) {
       assert.throws(() => analyzeReleaseChanges(root, {
         gitBranch: branch, gitCommit: target, releaseTarget, ...options
-      }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), /不能从该分支快进/,
+      }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), releaseTarget==='game'?/远端 master 不一致/:/不能从该分支快进/,
       `${releaseTarget} must revalidate branch membership after a proposed dry-run warms the cache`);
     }
   }
   assert.equal(analyzeReleaseChanges(root, {
-    gitBranch: branch, gitCommit: target, dryRun: true, allowProposedFastForward: true
+    releaseTarget:'forum',    gitBranch: branch, gitCommit: target, dryRun: true, allowProposedFastForward: true
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}).targetCommit, target);
   assert.equal(analyzeReleaseChanges(root, {
-    gitBranch: branch, gitCommit: 'latest'
+    releaseTarget:'forum',    gitBranch: branch, gitCommit: 'latest'
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}).targetCommit, baseline);
   assert.equal(analyzeReleaseChanges(root, {
-    gitBranch: branch, gitCommit: baseline, dryRun: false
+    releaseTarget:'forum',    gitBranch: branch, gitCommit: baseline, dryRun: false
   }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}).targetCommit, baseline);
 
   runGit(root, ['checkout', branch]);
@@ -3183,25 +3163,26 @@ test('allows a dry-run pre-push plan for a proposed fast-forward commit', () => 
     gitCommit: target,
     dryRun: true,
     allowProposedFastForward: true
-  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), /不能从该分支快进/);
+  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath}), /远端 master 不一致/);
 });
 
 
 test('blocks diverged game plans before resolving migration blobs missing from the target', () => {
-  const root = tempProject(sampleXml);
-  runGit(root,['init']);runGit(root,['add','.']);
-  runGit(root,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','candidate policy']);
-  const request = releaseImpactPlanRequest(
-    '19199bfacee6e172b95b99d834b0e7ecd8c1f435',
-    '72bb8c036248fd0dd4857ae8036cf89a7e94df58',
-    ['scripts/migration/20260813_add_toilet_preference_penalties.sql'],
-    []
-  );
-  request.changeAnalysis.targets.game.direction = 'diverged';
-  request.gitCommit=runGit(root,['rev-parse','HEAD']).trim();
-
-  assert.throws(() => createPlan(root, request), error => {
-    assert.match(error.message, /游戏目标提交与当前生产基线分叉/);
+  const root=tempGitProject();
+  runGit(root,['branch','-M','master']);
+  runGit(root,['checkout','-b','deployed']);
+  fs.writeFileSync(path.join(root,'deployed.txt'),'live');
+  runGit(root,['add','.']);
+  runGit(root,['-c','user.name=Test','-c','user.email=test@example.com','commit','-m','deployed']);
+  const baseline=runGit(root,['rev-parse','HEAD']).trim();
+  runGit(root,['checkout','master']);
+  startOrigin(root,baseline);
+  fs.mkdirSync(path.join(root,'release/publisher'),{recursive:true});
+  fs.writeFileSync(path.join(root,'release/publisher/game-execution.json'),JSON.stringify(gameMaterial({baseline})));
+  runGit(root,['add','.']);
+  runGit(root,['-c','user.name=Test','-c','user.email=test@example.com','commit','-m','diverged candidate']);
+  assert.throws(() => createPlan(root, {dryRun:true}), error => {
+    assert.match(error.message,/diverged/);
     assert.doesNotMatch(error.message, /does not exist|不存在于目标提交/);
     return true;
   });
@@ -3229,10 +3210,14 @@ test('blocks diverged forum build plans before reading target release files', ()
   assert.equal(assertReleaseTargetChanged(request.changeAnalysis, 'forum', 'reuse'), true);
 });
 
-test('uses an observing committed game target as the next production baseline', () => {
+test('an observing commit cannot silently become the production baseline', () => {
   const root = tempGitProject();
+  runGit(root,['branch','-M','master']);
   const branch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const executedBaseline = runGit(root, ['rev-parse', 'HEAD']).trim();
+  startOrigin(root,executedBaseline);
+  fs.mkdirSync(path.join(root,'release/publisher'),{recursive:true});
+  fs.writeFileSync(path.join(root,'release/publisher/game-execution.json'),JSON.stringify(gameMaterial({baseline:executedBaseline})));
   const historyPath = path.join(root, 'history.json');
 
   fs.mkdirSync(path.join(root, 'src', 'main'), {recursive: true});
@@ -3271,19 +3256,17 @@ test('uses an observing committed game target as the next production baseline', 
   runGit(root, ['add', '.']);
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'next target']);
 
-  const analysis = analyzeReleaseChanges(root, {
-    gitBranch: branch,
-    gitCommit: 'latest'
-  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(analysis.targets.game.baselineCommit, heldCommit);
-  assert.equal(analysis.targets.game.baselineTag, '20260803');
-  assert.deepEqual(analysis.targets.game.changedPaths, ['src/main/next.txt']);
+  assert.throws(()=>analyzeReleaseChanges(root,{gitBranch:branch},{RELEASE_PUBLISHER_HISTORY_FILE:historyPath}),/恢复/);
 });
 
 test('does not trust a recovery-required game target without explicit hold evidence', () => {
   const root = tempGitProject();
+  runGit(root,['branch','-M','master']);
   const branch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const executedBaseline = runGit(root, ['rev-parse', 'HEAD']).trim();
+  startOrigin(root,executedBaseline);
+  fs.mkdirSync(path.join(root,'release/publisher'),{recursive:true});
+  fs.writeFileSync(path.join(root,'release/publisher/game-execution.json'),JSON.stringify(gameMaterial({baseline:executedBaseline})));
   const historyPath = path.join(root, 'history.json');
   fs.mkdirSync(path.join(root, 'src', 'main'), {recursive: true});
   fs.writeFileSync(path.join(root, 'src', 'main', 'uncertain.txt'), 'uncertain\n', 'utf8');
@@ -3315,12 +3298,7 @@ test('does not trust a recovery-required game target without explicit hold evide
     }
   ], null, 2)}\n`, 'utf8');
 
-  const analysis = analyzeReleaseChanges(root, {
-    gitBranch: branch,
-    gitCommit: 'latest'
-  }, {RELEASE_PUBLISHER_HISTORY_FILE: historyPath});
-  assert.equal(analysis.targets.game.baselineCommit, executedBaseline);
-  assert.deepEqual(analysis.targets.game.changedPaths, ['src/main/uncertain.txt']);
+  assert.throws(()=>analyzeReleaseChanges(root,{gitBranch:branch},{RELEASE_PUBLISHER_HISTORY_FILE:historyPath}),/恢复/);
 });
 
 test('lists branches and commits from a git project', () => {
@@ -3463,6 +3441,7 @@ test('build engine preflight runs in the build environment and failure blocks bu
   const calls = [];
   const result = await executePlan(root, request, env, {runCommand: async (cwd, command, executionEnv, _chunk, _heartbeat, _signal, timeout) => {
     calls.push(command);
+    if (command.includes('git rev-parse HEAD')) return plan.gitCommit;
     if (command.includes('check-docker-engine.cjs')) {
       assert.equal(cwd, root);
       assert.equal(executionEnv, env);
@@ -3482,7 +3461,7 @@ test('resource admission precedes expensive work and preserves final cutover saf
   const root=tempProject(sampleXml);
   const plan=createPlan(root,{appTag:'2026102801',dryRun:false,includeStackDeploy:true},{RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE:'true'});
   const index=plan.steps.findIndex(s=>s.key==='validate-game-release-resources');
-  assert.ok(index>=0&&index<plan.steps.findIndex(s=>s.key==='git-fetch'));
+  assert.ok(index>=0&&index<plan.steps.findIndex(s=>s.key==='publish-image'));
   const step=plan.steps[index];assert.equal(step.notificationOnly,false);assert.equal(step.productionAction,false);
   const readOnlyResourceCheck=decodedScriptTree(step.command);
   assert.match(readOnlyResourceCheck,/MemAvailable/);
@@ -3491,10 +3470,10 @@ test('resource admission precedes expensive work and preserves final cutover saf
   const deploy=decodedScriptTree(plan.steps.find(s=>s.key==='deploy-stack').command);
   assert.match(deploy,/memory headroom changed before game cutover/);
   assert.ok(deploy.indexOf('python3 - attempt --root')<deploy.indexOf('docker stack deploy'));
-  for(const key of ['update-remote-compose','deploy-stack','game-config-compensation'])assert.match(decodedScriptTree(plan.steps.find(s=>s.key===key).command),/flock -n 9/);
+  for(const key of ['update-remote-compose','deploy-stack'])assert.match(decodedScriptTree(plan.steps.find(s=>s.key===key).command),/flock -n 9/);
 });
 
-test('proven pre-submit failure compensates config without service rollback or SQL; unknown fails closed',async()=>{
+test('pre-submit failures stop without autonomous compensation, rollback or SQL',async()=>{
   for(const scenario of ['memory','update-failure','lost-output','compensation-failure','attempted']){
     const root=tempProject(sampleXml),base=testCommandRunner(),commands=[];
     const result=await executePlan(root,{appTag:'2026102801',dryRun:false,includeStackDeploy:true},{RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE:'true',RELEASE_PUBLISHER_HISTORY_FILE:path.join(root,'history.json')},{runCommand:async(...args)=>{
@@ -3512,15 +3491,10 @@ test('proven pre-submit failure compensates config without service rollback or S
     }});
     assert.equal(commands.some(s=>s.includes('automatic_rollback_validation=PASS')),false,scenario);
     assert.equal(commands.some(s=>/UPDATE t_toilet_market_listing/.test(s)),false,scenario);
-    if(['memory','update-failure'].includes(scenario)){
-      assert.equal(result.status,'ERROR',scenario);assert.equal(result.configurationCompensated,true);
-      assert.equal(commands.some(s=>s.includes('automatic_rollback_evidence')),false);
-      assert.ok(result.plan.steps.some(s=>s.status==='failed'&&s.key!=='game-config-compensation'));
-    }else{
-      assert.equal(result.status,'RECOVERY_REQUIRED',scenario);
-      assert.equal(result.configurationCompensated,undefined);
-      assert.equal(commands.some(s=>s.includes('automatic_rollback_evidence')),scenario==='attempted');
-    }
+    assert.equal(result.status,'RECOVERY_REQUIRED',scenario);
+    assert.equal(result.configurationCompensated,undefined);
+    assert.equal(commands.some(s=>/automatic_rollback_evidence|python3 - compensate --root/.test(s)),false);
+    assert.ok(result.plan.steps.some(s=>s.status==='failed'));
   }
 });
 
@@ -3597,7 +3571,11 @@ function testCommandRunner(options = {}) {
     }
     if (onChunk) {
       if (command.includes('git rev-parse HEAD')) {
-        onChunk('0123456789abcdef0123456789abcdef01234567\n0123456\t2026-07-07 20:30:40 +0900\tRelease hospital backend\n');
+        onChunk((repositories.get(cwd)?.head||'0123456789abcdef0123456789abcdef01234567')+'\n0123456\t2026-07-07 20:30:40 +0900\tRelease hospital backend\n');
+      } else if(script.includes('game_cutover_observation=PASS')) {
+        onChunk('game_cutover_observation=PASS\n');
+      } else if(script.includes('rollout_validation=PASS')) {
+        onChunk('rollout_validation=PASS\n');
       } else {
         onChunk('test_command=PASS\n');
       }
@@ -3643,8 +3621,12 @@ function recoveryDecisionTestRunner(decision, options = {}) {
       runner.rollbackRuns += 1;
       output = 'automatic_rollback_validation=PASS\n';
     } else if (command.includes('git rev-parse HEAD')) {
-      output = '0123456789abcdef0123456789abcdef01234567\n'
+      output = repositories.get(cwd).head+'\n'
         + '0123456\t2026-07-07 20:30:40 +0900\tRelease hospital backend\n';
+      } else if(script.includes('game_cutover_observation=PASS')) {
+        output='game_cutover_observation=PASS\n';
+      } else if(script.includes('rollout_validation=PASS')) {
+        output='rollout_validation=PASS\n';
     }
     if (onChunk) onChunk(output);
     return output;
@@ -3656,9 +3638,9 @@ function recoveryDecisionTestRunner(decision, options = {}) {
   return runner;
 }
 
-function releaseImpactGitProject() {
+function releaseImpactGitProject(withOrigin=true) {
   const root = tempProject(sampleXml);
-  runGit(root, ['init']);
+  runGit(root,['init','-b','master']);
   const runtimePath = path.join(root, 'src', 'main', 'resources', 'release-impact-demo.txt');
   fs.mkdirSync(path.dirname(runtimePath), {recursive: true});
   fs.writeFileSync(runtimePath, 'baseline\n', 'utf8');
@@ -3669,6 +3651,11 @@ function releaseImpactGitProject() {
   });
   runGit(root, ['add', '.']);
   runGit(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'baseline']);
+  if(withOrigin){
+    const baseline=runGit(root,['rev-parse','HEAD']).trim();
+    startOrigin(root,baseline);
+    declareExecution(root,baseline,JSON.parse(fs.readFileSync(path.join(root,'release/release-impact.json'))).targets.game);
+  }
   return root;
 }
 
@@ -3744,6 +3731,8 @@ function writeReleaseImpact(root, options) {
   const releaseDir = path.join(root, 'release');
   fs.mkdirSync(releaseDir, {recursive: true});
   fs.writeFileSync(path.join(releaseDir, 'release-impact.json'), `${JSON.stringify(document, null, 2)}\n`, 'utf8');
+  const state=repositories.get(root);
+  if(state&&!state.generated)declareExecution(root,state.baseline,document.targets.game);
 }
 
 function runGit(cwd, args) {
@@ -3973,14 +3962,119 @@ test('guild B schedules observed A and archive prerequisites before the offline 
   assert.equal(index('technology-offline-cutover'), -1);
   assert.match(decodedRemoteScript(plan.steps[index('apply-database-migrations')].command), /codegraph-offline-backup/);
   for (const missing of ['verify-codegraph-prerequisites', 'codegraph-offline-cutover']) {
-    assert.throws(() => createPlan(root, save(requiredChecks.filter(key => key !== missing))), /CodeGraph|codegraph/);
+    const rejection = missing === 'codegraph-offline-cutover'
+      ? /master 切换指令与迁移前置条件冲突/ : /Guild B requires CodeGraph prerequisites/;
+    assert.throws(() => createPlan(root, save(requiredChecks.filter(key => key !== missing))), rejection);
   }
   const technologyPaths = require('../src/gameTechnologyFormatCutover').MIGRATIONS;
   for(const file of technologyPaths) fs.writeFileSync(path.join(root,file), "\\set ON_ERROR_STOP on\nBEGIN;\nSET LOCAL lock_timeout = '10s';\nSET LOCAL statement_timeout = '60s';\nSELECT 1;\nCOMMIT;\nSELECT 1;\n");
   const mixed = save(requiredChecks);
   mixed.changeAnalysis.targets.game.changedPaths.push(...technologyPaths);
-  assert.throws(()=>createPlan(root,mixed), /Guild B requires an already prepared A predecessor/);
+  assert.throws(()=>createPlan(root,mixed),/迁移清单与 master 差异不一致/);
   for(const file of technologyPaths) fs.unlinkSync(path.join(root,file));
   fs.writeFileSync(path.join(root, migrationPath), migration + '\nALTER TABLE t_hospitals ALTER COLUMN name SET NOT NULL;\n');
   assert.throws(() => createPlan(root, save(requiredChecks)), /compatible|兼容|NOT NULL|destructive/i);
+});
+
+test('master executor rejects incomplete evidence, missing adapters and recovery retries', () => {
+  const executor = require('../src/gameExecution');
+  const policy = executor.validate(structuredClone(require('../docs/design/game-execution.example.json')));
+  const steps = [...policy.prepare, ...policy.image].map(key => ({key, executable:true, productionAction:key==='publish-image'}));
+  assert.deepEqual(executor.bind(policy, [...steps, {key:'unrequested-check',executable:true}], false, false), steps);
+  assert.throws(() => executor.validate({...policy, version:1}), /版本/);
+  assert.throws(() => executor.validate({...policy,baseline:{...policy.baseline,commit:'latest'}}), /基线/);
+  assert.throws(() => executor.instructions({...policy,admission:{...policy.admission,modes:['deploy']}},false,false), /未授权/);
+  assert.throws(() => executor.instructions({...policy,rehearsal:null},true,true), /演练/);
+  assert.throws(() => executor.validate({...policy,admission:{...policy.admission,guards:['database-impact']}}), /门禁/);
+  const omitted = {...policy, prepare:policy.prepare.filter(key=>key!=='validate-game-static-delivery-prerequisites')};
+  assert.equal(executor.bind(omitted,steps,false,false).some(step=>step.key==='validate-game-static-delivery-prerequisites'),false);
+  const checks=policy.admission.checks.map(stepKey=>({stepKey}));
+  executor.checkSelection(policy,{requiredChecks:checks});
+  for(const requiredChecks of [checks.slice(1),[...checks,{stepKey:'unselected'}]]) {
+    assert.throws(()=>executor.checkSelection(policy,{requiredChecks}),/检查集合/);
+  }
+  for (const image of [[], ['unknown'], ['publish-image','publish-image'], ['publish-image','unknown']]) {
+    assert.throws(() => executor.bind({...policy,image}, steps, false, false));
+  }
+  assert.throws(() => executor.validate({...policy, extra:true}));
+  assert.throws(() => executor.validate({...policy, results:{...policy.results, retry:'auto'}}));
+  assert.throws(() => executor.validate({...policy, results:{...policy.results, markers:{}}}));
+  const marker = policy.results.markers['final-runtime-check'];
+  executor.evidence(marker, marker + ' id=fixture');
+  for (const output of ['', marker+'\n'+marker, marker+'\nrollout_validation=FAIL']) {
+    assert.throws(() => executor.evidence(marker, output));
+  }
+  const record = {releaseTarget:'game', includeStackDeploy:true, dryRun:false, releaseCommit:'a'.repeat(40),
+    status:'EXECUTED', completedStepKeys:policy.baseline.completed};
+  assert.throws(() => executor.baseline([{...record,releaseCommit:'b'.repeat(40)},record],policy), /基线/);
+  assert.equal(executor.baseline([{...record,releaseTarget:'forum',status:'ERROR'}, record],policy),record);
+  assert.throws(() => executor.baseline([{...record,completedStepKeys:[]},record],policy), /证据/);
+  assert.throws(() => executor.baseline([{...record,status:'RECOVERY_REQUIRED'},record],policy), /恢复/);
+});
+
+test('master executor pins origin, checks history and stops on write failure', async () => {
+  const root = releaseImpactGitProject(false);
+  const base = runGit(root,['rev-parse','HEAD']).trim();
+  runGit(root,['branch','-M','master']);
+  runGit(root,['remote','add','origin',root]);
+  const env = {RELEASE_PUBLISHER_HISTORY_FILE:path.join(root,'.git','history.json'),
+    RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG:path.join(root,'.git','gateway.json')};
+  fs.writeFileSync(env.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG,'{}');
+  assert.throws(() => analyzeReleaseChanges(root,{},env), /game-execution.json/);
+  const policy = structuredClone(require('../docs/design/game-execution.example.json'));
+  policy.baseline.commit = base;
+  policy.admission.checks = policy.admission.checks.filter(id => id !== 'apply-database-migrations');
+  policy.deploy = policy.deploy.filter(key => !['validate-game-database-migration-compatibility',
+    'apply-database-migrations','validate-game-startup-contract'].includes(key));
+  delete policy.results.markers['validate-game-startup-contract'];
+  const file = path.join(root,'release/publisher/game-execution.json');
+  fs.writeFileSync(file,JSON.stringify(policy));
+  const runtime = 'src/main/resources/release-impact-demo.txt';
+  fs.writeFileSync(path.join(root,runtime),'new');
+  writeReleaseImpact(root,{assessmentId:'20261214-executor',coveredRuntimePaths:[runtime],checklistDecision:'existing-checks-sufficient'});
+  const commit = () => {
+    runGit(root,['add','.']);
+    runGit(root,['-c','user.name=Test','-c','user.email=test@example.com','commit','-m','fixture']);
+    return runGit(root,['rev-parse','HEAD']).trim();
+  };
+  const gitCommit = commit();
+  const request = {gitCommit,appTag:'2026121401',includeStackDeploy:true,dryRun:false};
+  assert.throws(() => createPlanCore(root,request,env), /基线/);
+  fs.writeFileSync(env.RELEASE_PUBLISHER_HISTORY_FILE,JSON.stringify([{releaseTarget:'game',includeStackDeploy:true,
+    status:'EXECUTED',dryRun:false,releaseCommit:base,stepSummary:policy.baseline.completed.map(key=>({key,status:'done'}))}]));
+  assert.throws(() => createPlanCore(root,{...request,gitBranch:'feature'},env), /master/);
+  assert.throws(() => createPlanCore(root,{...request,gitCommit:'latest'},env), /master/);
+  fs.writeFileSync(file,'{}');
+  const plan = createPlanCore(root,request,env);
+  assert.equal(plan.config.execution.commit,gitCommit);
+  assert.equal(plan.config.execution.baseline.commit,base);
+  assert.equal(plan.steps.some(step=>/rollback|compensation/.test(step.key)),false);
+  assert.doesNotMatch(decodedRemoteScript(plan.steps.find(step=>step.key==='deploy-stack').command),/python3 - deploy /);
+  assert.match(decodedRemoteScript(plan.steps.find(step=>step.key==='deploy-stack').command),/retry not authorized/);
+  assert.deepEqual(plan.steps.map(step=>step.key),[...policy.prepare,...policy.deploy]);
+  const imagePlan = createPlanCore(root,{...request,includeStackDeploy:false},env);
+  assert.deepEqual(imagePlan.steps.map(step=>step.key),[...policy.prepare,...policy.image]);
+  const writes = plan.steps.filter(step=>step.productionAction).map(step=>step.command);
+  let attempts = 0;
+  const runCommand = async (cwd,command,environment,chunk) => {
+    if (writes.includes(command)) { attempts++; throw Error('isolated write failure'); }
+    if (command.includes('git log -1')) chunk(gitCommit+'\n');
+    const step = plan.steps.find(s=>s.command===command);
+    if (policy.results.markers[step?.key]) chunk(policy.results.markers[step.key]+'\n');
+    return mockedPluginPrefix(cwd,command);
+  };
+  const prefix = await executePlanCore(root,{...request,boundary:'before-production'},env,{runCommand});
+  assert.equal(prefix.status,'BEFORE_PRODUCTION_PASS',prefix.logs.slice(-2).join('\n'));
+  assert.equal(attempts,0);
+  const result = await executePlanCore(root,request,env,{runCommand});
+  assert.equal(result.status,'RECOVERY_REQUIRED');
+  assert.equal(attempts,1);
+  const entry = readReleaseHistory(root,1,env)[0];
+  assert.equal(entry.gameExecution.commit,gitCommit);
+  assert.deepEqual(entry.completedStepKeys,result.completedStepKeys);
+  assert.equal(entry.gameExecution.baseline,base);
+  assert.deepEqual(entry.gameExecution.instructions,[...policy.prepare,...policy.deploy]);
+  assert.throws(() => createPlanCore(root,request,env), /恢复/);
+  commit();
+  assert.throws(() => createPlanCore(root,request,env), /远端 master 不一致/);
 });

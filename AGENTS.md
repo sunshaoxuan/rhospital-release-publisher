@@ -6,9 +6,26 @@
 - 普通业务检查、映射和输入闭包归应用插件，使用已有能力时不得向发布器新增业务登记。历史设计、事故和阶段任务只保留原范围证据，不作为当前操作要求。
 - 文档任务只执行相关静态检查，不运行产品套件、构建、服务更新或生产动作。原生检查、回执复用、生产前停止及实际生产授权按手册分阶段执行。
 
-## Dedicated Task Branch And Source Validation
+## 游戏发布决策权与报告（强制）
 
-- Each specialty develops on its own codex/<task-slug> branch. Validate the exact staged candidate, integrate into master only after all applicable requirements pass, push and verify the master commit, then delete only the merged development branch. Preserve other tasks. Fast-forward integration reuses valid owned-input receipts; no hook bypass.
+- 游戏发布器只执行游戏 `master` 指定提交的发版资材所声明的动作、测试、门禁、顺序和结果处理。不得自行选择、追加、跳过、推断或改写发布决策，包括基线、重试、补偿和回滚。资材缺失或冲突时停止受影响动作并报告，禁止自行补默认策略。
+- 发现已有或拟新增的自主逻辑，先向用户报告代码位置、触发条件、资材依据、实际行为、影响及待裁决问题。由用户决定是否允许及适用范围。未裁决前不得自行保留为例外、删除安全检查、改测试认可该行为或发布相关变更。与既有固定门禁要求冲突时同样上报，不得绕过。快速迭代不替代用户裁决。
+- 游戏发布动作与发布器自身开发验证分开记录。调查参见[发布器失败调查 Prompt](docs/tasks/20261214-publisher-investigation-prompt.md)。
+
+## 发布器云端开发策略（强制）
+
+- 本地 PM 会话负责需求、设计、开发方案、验收标准、云端派单与进度跟踪。项目中的开发要求一律作为 Codex 云端派单处理。发布后的黑盒验收在本机进行，持续保留 PM 会话管理其他会话。
+- 云端从项目发布主分支 `master` 建立专用 `codex/<task-slug>` 分支，负责实现、文档同步、受影响单测和候选验证，并提交指向 `master` 的 PR。云端单测和适用合并检查通过后，直接合并该 PR，核对远端合并提交，并启动发布器发版流程。发版沿用项目正式门禁；发布完成后以实际发布版本供本机进行黑盒验收。保留原生钩子和其他任务分支，仅清理已合并的任务分支。
+- 会话对应交付已进入远端 `master`，或该会话目标已有明确的测试验收通过证据，即可归档。涉及后续验收或其他尚待落实的独立工作时，在对应的在办会话中继续跟踪。归档前核对提交、验收记录及后续交付关系。
+
+## 发布器快速迭代与持续交付（强制）
+
+- 发布器每批开发完成后，立即进入原生提交、推送、PR 合并和正式发版流程。适用检查通过并核对远端 master 后立即发布，不攒批次、不等待重复确认。用户指定本地开发时沿用同一交付要求。
+- 发现阻塞问题立即定位并最小修复，记录失效输入，只重跑受影响检查，保留其他有效结果。现场失败先按正式恢复流程保护在途任务与状态，再修复并重新集成发布。核对实际运行版本并完成本机黑盒验收后才算交付。
+- 仅限发布器自身。不得绕过原生钩子、正式安全门禁或启动应用发版。纯文档批次仍只做静态检查。
+
+## Source Validation
+
 - Source rebuild and its related commit/push/release checks use the explicit task baseline or actual production baseline according to their stage. Execute only affected tests, reject unknown scope, and never fall back to full Maven/npm/product suites. Formal release retains migration, image identity, pre-deploy, runtime and rollback safety. Existing unconditional full-backend wording below is superseded for this workflow.
 
 ## Verification Freeze And Rerun Stop Rule (Mandatory)

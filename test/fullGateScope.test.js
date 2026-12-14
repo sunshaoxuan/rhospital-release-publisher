@@ -15,10 +15,17 @@ function fixture(run){
 function put(root,file,value){const full=path.join(root,file);fs.mkdirSync(path.dirname(full),{recursive:true});fs.writeFileSync(full,value);}
 const runtimeFile=target=>target==='game'?'src/main/resources/value.txt':'integrations/flarum/value.txt';
 function plugin(target){
+ const inputs=[runtimeFile(target),...(target==='game'?['release/publisher/game-execution.json']:[])];
  return {apiVersion:'release-plugin/v1',pluginId:'fixture.'+target,target,
-  coverage:[{paths:[runtimeFile(target)],prefixes:[],units:['opaque.source']}],
-  units:[{id:'opaque.source',phase:'source',requires:['engine-context@1','node-test@1'],inputs:['leaf.test.mjs',runtimeFile(target)],
+  coverage:[{paths:inputs,prefixes:[],units:['opaque.source']}],
+  units:[{id:'opaque.source',phase:'source',requires:['engine-context@1','node-test@1'],inputs:['leaf.test.mjs',...inputs],
    run:{kind:'node-test',entrypoints:['leaf.test.mjs'],timeoutSeconds:15,protocol:'tap-v1'}}],migrations:[]};
+}
+const {gameMaterial,fixtureOrigin}=require('./helpers/applicationPolicyFixture');
+function preview(root,appTag) {
+ const environment={...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG};
+ fixtureOrigin(root,environment);
+ return createPlan(root,{appTag,dryRun:true,includeStackDeploy:true},environment);
 }
 function project(root){
  require('./helpers/applicationPolicyFixture').seedApplicationPolicy(root);
@@ -27,13 +34,14 @@ function project(root){
  for(const target of ['game','forum'])put(root,'release/publisher/'+target+'.json',JSON.stringify(plugin(target)));
  for(const file of ['integrations/flarum/Dockerfile','integrations/flarum/04-rhospital-secret.sh','integrations/flarum/05-rhospital-env.sh'])put(root,file,'# isolated fixture');
  for(const target of ['game','forum'])put(root,runtimeFile(target),'baseline');
- put(root,'leaf.test.mjs',"import test from 'node:test';import fs from 'node:fs';test('selected value',()=>{const context=JSON.parse(fs.readFileSync(process.env.RELEASE_CONTEXT_FILE,'utf8'));if(fs.readFileSync(context.target==='game'?'src/main/resources/value.txt':'integrations/flarum/value.txt','utf8')==='fail')throw Error('controlled current fault');});");
+ put(root,'leaf.test.mjs',"import test from 'node:test';import fs from 'node:fs';test('selected value',()=>{const context=JSON.parse(fs.readFileSync(process.env.RELEASE_CONTEXT_FILE,'utf8'));if(context.target==='game' && JSON.parse(fs.readFileSync('release/publisher/game-execution.json','utf8')).version!==2)throw Error('missing execution v2');if(fs.readFileSync(context.target==='game'?'src/main/resources/value.txt':'integrations/flarum/value.txt','utf8')==='fail')throw Error('controlled current fault');});");
 }
 test('game Source is generic and fixed production safety stays in the actual plan',()=>fixture(root=>{
- project(root);const plan=createPlan(root,{appTag:'20261117',dryRun:true,includeStackDeploy:true},{...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG});
+ project(root);const plan=preview(root,'20261117');
  const keys=plan.steps.map(s=>s.key);
- for(const key of ['validate-game-source-impact','test-game-backend','build-image','game-database-preflight','backup-game-release','pre-deploy-checklist','deploy-stack','final-runtime-check','verify-game-static-assets-predeploy','verify-game-static-delivery','game-rollback-decision','game-fatal-rollback-decision'])assert(keys.includes(key),key);
+ for(const key of ['validate-game-source-impact','test-game-backend','build-image','game-database-preflight','backup-game-release','pre-deploy-checklist','deploy-stack','final-runtime-check','verify-game-static-assets-predeploy','verify-game-static-delivery'])assert(keys.includes(key),key);
  assert.match(plan.steps.find(s=>s.key==='validate-game-source-impact').command,/validate-plugin-candidate\.mjs.*--phase release-source.*--target game/);
+ assert(!keys.some(key=>/rollback|compensation/.test(key)));
  assert(!keys.includes('validate-game-release-preflight'));assert(!keys.includes('opaque.source'));
  assert(keys.indexOf('validate-game-source-impact')<keys.indexOf('test-game-backend'));
  assert.deepEqual(plan.config.pluginProtocol.unitIds,['opaque.source']);
@@ -48,6 +56,13 @@ test('game and forum formal executePlan use the real generated Source CLI and st
   put(root,'release/release-impact.json',JSON.stringify({schemaVersion:1,assessmentId:'20261117-fixture-'+target,summary:'Isolated formal controller contract',
    targets:{[target]:{riskLevel:'low',codeImpact:'Selected fixture source and fixed production safety',databaseImpact:'none',checklistDecision:'checklist-updated',
     coveredRuntimePaths:[runtimeFile(target)],requiredChecks:[...mandatory,'opaque.source'].map(stepKey=>({stepKey,reason:'Isolated candidate contract'}))}}}));
+  if(target==='game'){
+   git('remote','add','origin',root);
+   put(root,'release/publisher/game-execution.json',JSON.stringify(gameMaterial({baseline,checks:[...mandatory,'opaque.source']})));
+   git('add','release/publisher/game-execution.json');
+   put(root,'.git/gateway.json','{}');
+   put(root,'history.json',JSON.stringify([{status:'EXECUTED',releaseTarget:'game',includeStackDeploy:true,dryRun:false,releaseCommit:baseline,completedStepKeys:['final-runtime-check']}]));
+  }
   git('add',runtimeFile(target),'release/release-impact.json');git('commit','-m','candidate');
   const context=path.join(root,'trusted-context.json');put(root,'trusted-context.json','{}');git('config','--local','release.pluginContextFile',context);
   assert.equal(resolvePluginContextFile(root),fs.realpathSync(context));
@@ -59,6 +74,7 @@ test('game and forum formal executePlan use the real generated Source CLI and st
   const candidate=git('rev-parse','HEAD'),request={releaseTarget:target,forumImageMode:'build',appTag:'20261117',dryRun:false,includeStackDeploy:true,boundary:'before-production',gitCommit:candidate,
    changeAnalysis:{targets:{[target]:{changed:true,baselineCommit:baseline,changedPaths:[runtimeFile(target)],ignoredPaths:['release/release-impact.json']}}}};
   const environment={...process.env,...env,RELEASE_PUBLISHER_TEST_MODE:'false',RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG,RELEASE_PUBLISHER_HISTORY_FILE:path.join(root,'history.json'),RELEASE_PUBLISHER_SEMANTIC_DIAGNOSIS:'false'};
+  environment.RELEASE_PUBLISHER_GATEWAY_STATIC_CONFIG=path.join(root,'.git/gateway.json');
   delete environment.RHOSPITAL_RELEASE_PLUGIN_CONTEXT_FILE;
   const plan=createPlan(root,request,environment),sourceKey=target==='game'?'validate-game-source-impact':'validate-forum-source';
   const source=plan.steps.find(s=>s.key===sourceKey),commands=[];
@@ -69,6 +85,7 @@ test('game and forum formal executePlan use the real generated Source CLI and st
    commands.push(command);const step=plan.steps.find(s=>s.command===command);
    assert(!step?.productionAction,'production adapter must never run');
    if(command===source.command)return runPowerShell(cwd,sourceCommand,childEnv,onChunk,...rest);
+   if(step?.key==='capture-release-commit')return candidate;
    onChunk?.('isolated_adapter=PASS\n');return 'isolated_adapter=PASS\n';
   };
   const first=await executePlan(root,request,environment,{runCommand});
@@ -83,6 +100,7 @@ test('game and forum formal executePlan use the real generated Source CLI and st
   put(root,runtimeFile(target),'fail');git('add',runtimeFile(target));git('commit','-m','failing leaf');
   const failed=await executePlan(root,{...request,gitCommit:git('rev-parse','HEAD')},environment,{runCommand:async(cwd,command,childEnv,onChunk,...rest)=>{
    if(command.includes('validate-plugin-candidate.mjs'))return runPowerShell(cwd,target==='forum'?command.split('; if ($LASTEXITCODE')[0]:command,childEnv,onChunk,...rest);
+   if(command.includes('git rev-parse HEAD'))return git('rev-parse','HEAD');
    const step=plan.steps.find(s=>s.command===command);assert(!step?.productionAction);return 'isolated_adapter=PASS\n';
   }});
   assert.equal(failed.status,'ERROR');assert.equal(failed.plan.steps.find(s=>s.key===sourceKey).status,'failed');
@@ -91,13 +109,15 @@ test('game and forum formal executePlan use the real generated Source CLI and st
 });
 test('manifest admissions reject missing malformed target and fixed-key collisions before commands',()=>fixture(root=>{
  project(root);const request={appTag:'20261117',dryRun:false,includeStackDeploy:true},environment={...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG};
+ const origin=fixtureOrigin(root,environment);
  for(const target of ['game','forum']){
   const file='release/publisher/'+target+'.json',options={...request,releaseTarget:target,forumImageMode:'build'};
-  fs.unlinkSync(path.join(root,file));assert.throws(()=>createPlan(root,options,environment),/manifest required/);
-  put(root,file,'{');assert.throws(()=>createPlan(root,options,environment));
-  const wrong=plugin(target);wrong.target='wrong';put(root,file,JSON.stringify(wrong));assert.throws(()=>createPlan(root,options,environment),/target mismatch/);
+  const plan=()=>createPlan(root,target==='game'?{...options,gitCommit:origin.commit()}:options,environment);
+  fs.unlinkSync(path.join(root,file));assert.throws(()=>plan(),/manifest required/);
+  put(root,file,'{');assert.throws(()=>plan());
+  const wrong=plugin(target);wrong.target='wrong';put(root,file,JSON.stringify(wrong));assert.throws(()=>plan(),/target mismatch/);
   const collision=plugin(target);collision.coverage[0].units=['final-runtime-check'];collision.units[0].id='final-runtime-check';put(root,file,JSON.stringify(collision));
-  assert.throws(()=>createPlan(root,options,environment),/collid|reserved|core/i);
+  assert.throws(()=>plan(),/collid|reserved|core/i);
   put(root,file,JSON.stringify(plugin(target)));
  }
 }));
@@ -110,7 +130,7 @@ test('actual forum reuse plan retains database admission backup and runtime safe
 
 test('history retains probe state and error through hundreds of local heartbeats with bounded output',()=>fixture(root=>{
  project(root);
- const core=require('../src/releasePublisherCore'),plan=core.createPlan(root,{appTag:'20261113',dryRun:true,includeStackDeploy:true},{...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG});
+ const core=require('../src/releasePublisherCore'),plan=preview(root,'20261113');
  const step=plan.steps.find(s=>s.key==='commit-game-cutover');
  step.status='failed';step.logs=['rollout_state=updating healthy_target=0','x'.repeat(10000)+'ERROR: original probe stalled',...Array.from({length:300},(_,i)=>'[RUNNING] 观察 已运行 '+i+' 秒，等待命令输出'),'ERROR: outer timeout'];
  const history=core.buildHistoryEntry('RECOVERY_REQUIRED',plan,[],[]),saved=history.stepSummary.find(s=>s.key===step.key).logs;
@@ -123,7 +143,7 @@ test('history retains probe state and error through hundreds of local heartbeats
 }));
 
 test('actual generated observer bounds hung Docker reads and retains required safety predicates',()=>fixture(root=>{
- project(root);const core=require('../src/releasePublisherCore'),plan=core.createPlan(root,{appTag:'20261113',dryRun:true,includeStackDeploy:true},{...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG});
+ project(root);const core=require('../src/releasePublisherCore'),plan=preview(root,'20261113');
  const bash=process.platform==='win32'?path.join(process.env.ProgramFiles||'C:\\Program Files','Git','bin','bash.exe'):'bash';
  const script=key=>Buffer.from(plan.steps.find(s=>s.key===key).command.match(/remoteScript = '([A-Za-z0-9+/=]+)'/)[1],'base64').toString();
  // Real GNU timeout executes a fake Docker in a child shell. No real Docker,
@@ -178,10 +198,28 @@ test('formal prefix binds exact migration declarations before any production act
  const request={appTag:'20261117',dryRun:false,includeStackDeploy:true,boundary:'before-production',
   changeAnalysis:{targets:{game:{changedPaths:[migration]}}}};
  const environment={...env,RELEASE_PUBLISHER_CONFIG:process.env.RELEASE_PUBLISHER_CONFIG,RELEASE_PUBLISHER_HISTORY_FILE:path.join(root,'migration-history.json')};
+ const sql=fs.readFileSync(path.join(root,migration),'utf8');
+ fs.unlinkSync(path.join(root,migration));
+ const origin=fixtureOrigin(root,environment);
+ const material=gameMaterial({baseline:origin.baseline});
+ material.deploy.splice(material.deploy.indexOf('publish-image'),0,'validate-game-database-migration-compatibility');
+ material.deploy.splice(material.deploy.indexOf('pre-deploy-checklist'),0,'apply-database-migrations');
+ material.admission.checks.push('apply-database-migrations');
+ const assessment=JSON.parse(fs.readFileSync(path.join(root,'release/release-impact.json')));
+ const game=assessment.targets.game;
+ game.databaseImpact='schema-change';game.coveredRuntimePaths.push(migration);
+ game.requiredChecks.push({stepKey:'apply-database-migrations',reason:'Install the verified migration bundle'});
+ put(root,migration,sql);
+ put(root,'release/publisher/game.json',JSON.stringify({...plugin('game'),migrations:[migration]}));
+ put(root,'release/publisher/game-execution.json',JSON.stringify(material));
+ put(root,'release/release-impact.json',JSON.stringify(assessment));
+ request.gitCommit=origin.commit();
  const report={protocol:'release-candidate-validation/v1',state:'PASS',scope:'before-production',prefixState:'PREFIX_PASS',target:'game',pluginId:'fixture.game',
   productionActions:0,selectedKeys:['opaque.source'],migrationDeclarations:[migration],counts:{selected:1,executed:1,reused:0,pending:0}};
+ const plan=createPlan(root,request,environment);
  const run=declarations=>executePlan(root,request,environment,{runCommand:async(_cwd,command)=>{
-  const plan=createPlan(root,request,environment);assert(!plan.steps.find(step=>step.command===command)?.productionAction);
+  assert(!plan.steps.find(step=>step.command===command)?.productionAction);
+  if(command.includes('git rev-parse HEAD'))return request.gitCommit;
   return command.includes('validate-plugin-candidate.mjs')?JSON.stringify({...report,migrationDeclarations:declarations}):'isolated_adapter=PASS\n';
  }});
  assert.equal((await run([migration])).status,'BEFORE_PRODUCTION_PASS');

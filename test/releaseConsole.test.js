@@ -15,18 +15,18 @@ function tempProject(){
 }
 const appSource=()=>fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
 
-test('runtime source exposes fatal-gated observation and visible active job heartbeat states', () => {
+test('runtime source exposes master-controlled observation and visible active job heartbeat states', () => {
   const core = fs.readFileSync(path.join(__dirname, '..', 'src', 'releasePublisherCore.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
-  assert.match(core, /status: 'ROLLED_BACK'/);
+  assert.doesNotMatch(core, /status: 'ROLLED_BACK'/);
   assert.match(core, /status: 'RECOVERY_REQUIRED'/);
-  assert.match(core, /automatic_rollback_validation=PASS/);
+  assert.match(core, /writeStarted \? results.afterWrite/);
   assert.match(core, /game_cutover_observation=PASS/);
   assert.match(core, /cutoverCommittedAt/);
-  assert.match(core, /全链路致命故障阈值未满足/);
-  assert.match(core, /fatal_rollback_decision/);
+  assert.match(core, /gameExecution\.bind/);
+  assert.match(core, /gameExecution\.evidence/);
   assert.match(core, /stepRemainingSeconds/);
   assert.match(app, /value === 'RECOVERING'/);
   assert.match(app, /新版本已生效，安全观察中/);
@@ -43,7 +43,7 @@ test('runtime source exposes fatal-gated observation and visible active job hear
   assert.match(server, /job\.cutoverCommitted === true/);
   assert.match(server, /job\.recoveryBoundaryEntered === true/);
   assert.match(server, /论坛生产 Compose 修改已经开始/);
-  assert.match(server, /等待全链路致命故障复核/);
+  assert.match(server, /按资材停止并保留现场/);
 });
 
 test('pipeline phases follow execution order when game build starts', () => {
@@ -77,7 +77,16 @@ test('pipeline phases follow execution order when game build starts', () => {
     RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
     RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true'
   };
+  fs.writeFileSync(path.join(root,'release/publisher/game.json'), JSON.stringify({
+    apiVersion:'release-plugin/v1',pluginId:'fixture.game',target:'game',migrations:[],
+    coverage:[{paths:[],prefixes:['src/main/'],units:['fixture-source']}],
+    units:[{id:'fixture-source',phase:'source',requires:['engine-context@1','node-test@1'],inputs:['fixture.test.mjs'],
+      run:{kind:'node-test',entrypoints:['fixture.test.mjs'],protocol:'tap-v1',timeoutSeconds:15}}]
+  }));
+  const origin = require('./helpers/applicationPolicyFixture').fixtureOrigin(root,env);
   const gamePlan = createPlan(root, {appTag: '2026070702', includeStackDeploy: true}, env);
+  assert.throws(()=>createPlan(root,{appTag:'2026070702',includeStackDeploy:true,requireStandbyCandidate:true},env),/待命策略冲突/);
+  origin.update({standby:true});
   const dualNodePlan = createPlan(root, {appTag: '2026070702', includeStackDeploy: true,
     requireStandbyCandidate: true}, env);
   const forumPlan = createPlan(root, {

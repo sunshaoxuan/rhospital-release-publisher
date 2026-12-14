@@ -89,9 +89,10 @@ test('a new business check changes only application policy and preserves mandato
  const request={appTag:'fixture',dryRun:true,includeStackDeploy:true,
    changeAnalysis:{targets:{game:{changed:true,changedPaths:check.paths,ignoredPaths:['release/release-impact.json']}}}};
  const env={RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE:'true'};
+ const origin=require('./helpers/applicationPolicyFixture').fixtureOrigin(root,env,{extra:[check.id]});
  const plan=require(core).createPlan(root,request,env);
  const index=key=>plan.steps.findIndex(step=>step.key===key);
- assert(index('final-runtime-check')<index(check.id));assert(index(check.id)<index('game-config-compensation'));
+ assert(index('final-runtime-check')<index(check.id));assert.equal(index(check.id),plan.steps.length-1);assert.equal(index('game-config-compensation'),-1);
  const encoded=plan.steps.find(step=>step.key===check.id).command.match(/\$remoteScript = ['"]([A-Za-z0-9+/=]+)['"]/);
  assert(encoded);assert(Buffer.from(encoded[1],'base64').toString('utf8').includes('/api/new-feature/status'));
  assert.equal(plan.steps.find(step=>step.key===check.id).productionAction,false);
@@ -101,6 +102,7 @@ test('a new business check changes only application policy and preserves mandato
  const assessment=JSON.parse(fs.readFileSync(path.join(root,'release/release-impact.json'),'utf8'));
  assessment.targets.game.requiredChecks.pop();
  put(root,'release/release-impact.json',JSON.stringify(assessment));
+ origin.update({});
  assert.equal(require(core).createPlan(root,request,env).steps.some(step=>step.key===check.id),false);
  const bash=process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash';
  const run=code=>spawnSync(bash,['-c','set -eu\ncurl() { printf '+code+'; }\n'+runtimeCheckCommands(check).join('\n')],{encoding:'utf8'});

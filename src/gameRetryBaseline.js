@@ -14,10 +14,10 @@ function retryHistoryEvidence(env=process.env) {
   if(paths.length!==1 || !/^hospital-backend:[A-Za-z0-9_.-]+$/.test(record.imageTag || '')) return null;
   return {historyId:record.id,backup:paths[0],targetImage:record.imageTag,migrationCount:0};
 }
-function gameRetryBaselineCommand(mode, extra='') {
+function gameRetryBaselineCommand(mode, extra='', witnessRecord) {
   if(!['capture','verify','deploy','rollback'].includes(mode)) throw new Error('Unknown retry baseline mode');
   const script=signingPrelude()+fs.readFileSync(path.resolve(__dirname,'../scripts/game-retry-baseline.py'),'utf8');
-  const witness=mode==='capture'?' '+Buffer.from(JSON.stringify(retryHistoryEvidence())).toString('base64'):'';
+  const witness=mode==='capture'?' '+Buffer.from(JSON.stringify(witnessRecord === undefined ? retryHistoryEvidence() : witnessRecord)).toString('base64'):'';
   return `printf %s "${Buffer.from(script).toString('base64')}" | base64 -d | python3 - ${mode} "$backup_dir" "$service_name"${extra?' '+extra:''}${witness}`;
 }
 module.exports={gameRetryBaselineCommand,retryHistoryEvidence};
