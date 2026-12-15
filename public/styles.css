@@ -1184,3 +1184,21 @@ button.danger {
  #history-clear { grid-column: 2; grid-row: 1; }
  .history-tools button { min-height: 44px; }
 }
+
+#recovery-review {
+  margin-top: 18px;
+  padding: 18px;
+  border: 2px solid var(--line);
+  border-left: 7px solid var(--red);
+  border-radius: 12px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+#recovery-review h3 { margin: 0; font-size: 18px; }
+#recovery-note { color: var(--muted); line-height: 1.6; }
+#recovery-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 18px; line-height: 1.5; }
+#recovery-facts dt { color: var(--muted); }
+#recovery-facts dd { margin: 0; font-weight: 700; }
+.recovery-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+#recovery-review:not([hidden]) + #pipeline { display: none; }
+.history-card:focus { outline: 3px solid var(--blue); outline-offset: 3px; }

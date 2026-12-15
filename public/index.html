@@ -88,7 +88,7 @@
       <div id="execution-feedback" role="status" aria-live="polite"></div>
       <div class="actions">
         <button type="button" class="secondary" id="reload-btn">刷新</button>
-        <button type="button" class="primary" id="execute-btn" aria-describedby="execution-feedback">执行流程</button>
+        <button type="button" class="primary" id="execute-btn" disabled aria-describedby="execution-feedback">执行流程</button>
         <button type="button" class="secondary danger" id="cancel-btn" disabled>取消执行</button>
       </div>
     </form>
@@ -157,6 +157,15 @@
         </div>
       </div>
     </div>
+    <section id="recovery-review" hidden aria-labelledby="recovery-title">
+      <h3 id="recovery-title">现场恢复未完成，禁止自动重试</h3>
+      <p id="recovery-note" role="status"></p>
+      <dl id="recovery-facts"></dl>
+      <div class="recovery-actions">
+        <button type="button" class="secondary slim" id="review-history">查看发布历史</button>
+        <button type="button" class="secondary slim" id="review-refresh">只读刷新</button>
+      </div>
+    </section>
     <div id="pipeline" class="pipeline" aria-busy="true">
       <div class="pipeline-loading" role="status">
         <span class="loading-spinner" aria-hidden="true"></span>
