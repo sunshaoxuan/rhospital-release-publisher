@@ -189,8 +189,9 @@ test('plan loading and image labels distinguish target from production compose',
   const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
 
   assert.doesNotMatch(html, />未生成</);
-  assert.match(html, /本次计划发布镜像/);
-  assert.match(html, /生产编排当前镜像/);
+  assert.match(html, /目标镜像/);
+  assert.match(html, /生产镜像/);
+  assert.match(html, /id="flow-title">发布预览/);
   assert.match(html, /aria-busy="true"/);
   assert.match(html, /pipeline-loading/);
   assert.match(html, /本地发布配置镜像/);
@@ -368,7 +369,7 @@ test('image refresh shows an unverified candidate and requests only the final pl
       requestJson:async url=>{
         if(url.startsWith('/api/config?'))return config;
         assert.match(url,/^\/api\/remote-tag\?/);
-        assert.equal(fields.targetImageFlow.textContent,'sample:'+(edited?'manual':'v1')+'（待核验）');
+        assert.equal(fields.targetImageFlow.textContent,'sample:'+(edited?'manual':'v1'));
         assert.equal(plans.length,0);
         return {resolved:true,appTag:'live',suggestedTag:suggestion};
       }
@@ -378,7 +379,7 @@ test('image refresh shows an unverified candidate and requests only the final pl
       source.slice(source.indexOf('  async function loadRemoteTag('),source.indexOf('  async function loadBranches(')),context);
     await context.loadConfig();
     assert.deepEqual(plans,[expected]);
-    assert.equal(fields.targetImage.textContent,'sample:'+expected+'（待核验）');
+    assert.equal(fields.targetImage.textContent,'sample:'+expected);
     context.requestJson=async()=>({suggestedTag:'obsolete',appTag:'obsolete'});
     await context.loadRemoteTag(config,0);
     assert.equal(context.appTag.value,expected);
@@ -431,7 +432,7 @@ function previewHarness(){
  const source=appSource(),calls=[],rendered=[],statuses=[],errors=[];
  const field=()=>({classList:{contains:()=>false}});
  const context=vm.createContext({AbortController,activeJobId:'',planFlight:null,planRequestId:0,activeView:'overview',displayedJobId:'',currentPlan:null,selectedDetail:null,
-  executionSubmitting:false,dryRun:{checked:true},showExecutionFeedback(){},formalGame:()=>false,checkExecutionPreview(){},
+  preparingConfig:false,executionSubmitting:false,dryRun:{checked:true},showExecutionFeedback(){},formalGame:()=>false,checkExecutionPreview(){},
   document:{getElementById:()=>({replaceChildren(){}})},
   payload:()=>context.inputs,inputs:{appTag:'one'},fields:{targetImageFlow:field(),targetImage:field(),productionImageFlow:field()},
   pipeline:{setAttribute(){}},setStatus:(...args)=>statuses.push(args),renderPlanLoading(){},renderStepOptions(){},renderSelectedStep(){},invalidateDetail(){},
@@ -440,6 +441,37 @@ function previewHarness(){
  vm.runInContext(source.slice(source.indexOf('  function invalidatePlanRequest()'),source.indexOf('  async function execute()')),context);
  return {context,calls,rendered,statuses,errors};
 }
+test('a mode change during config waits for the resolved tag and sends only the final request',async()=>{
+ const h=previewHarness(),c=h.context,source=appSource();
+ const remote=Promise.withResolvers(),started=Promise.withResolvers();
+ Object.assign(c,{configLoadRequestId:0,latestConfig:null,releaseTarget:{value:'game'},forumImageMode:{},
+   loadReleaseStatus(){},renderProductionImage(){},renderConfig(){},renderPendingImage(){},loadBranches(){},
+   loadChangeAnalysis:async()=>false,loadRemoteTag:async()=>{started.resolve();await remote.promise;c.inputs.appTag='final';}});
+ const send=c.requestJson;
+ c.requestJson=(url,opts)=>url.startsWith('/api/config?')?Promise.resolve({}):send(url,opts);
+ vm.runInContext(source.slice(source.indexOf('  async function loadConfig('),source.indexOf('  async function loadChangeAnalysis(')),c);
+ const loading=c.loadConfig();await started.promise;
+ c.inputs.dryRun=false;
+ assert.equal(await c.plan(),null);assert.equal(h.calls.length,0);
+ remote.resolve();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.calls.length,1);
+ assert.deepEqual(JSON.parse(h.calls[0].options.body),{appTag:'final',dryRun:false});
+ h.calls[0].resolve({previewId:'final'});await loading;
+});
+test('mode-only refresh keeps the flow visible but invalidates execution until a fresh preview',async()=>{
+ const h=previewHarness(),c=h.context;
+ c.inputs={appTag:'one',dryRun:false,remoteRehearsal:false};
+ c.currentPlan={previewId:'old'};c.previewInputs=JSON.stringify({...c.inputs,dryRun:true});
+ let clears=0;c.renderPlanLoading=()=>clears++;
+ const pending=c.plan();
+ assert.equal(clears,0);assert.equal(c.pipeline.inert,true);assert.equal(c.previewInputs,'');
+ assert.equal(c.currentPlan,null);assert.equal(h.calls.length,1);
+ h.calls[0].resolve({previewId:'new'});await pending;
+ assert.equal(c.previewInputs,JSON.stringify(c.inputs));
+ c.currentPlan={previewId:'new'};c.inputs={...c.inputs,dryRun:true,appTag:'two'};
+ const changed=c.plan();assert.equal(clears,1);
+ h.calls[1].resolve({previewId:'changed'});await changed;
+});
 test('actual preview request code coalesces requests and rejects stale or aborted completion',async()=>{
  const h=previewHarness(),first=h.context.plan(),duplicate=h.context.plan();
  assert.equal(h.calls.length,1);assert.equal(h.calls[0].url,'/api/plan?view=summary');
