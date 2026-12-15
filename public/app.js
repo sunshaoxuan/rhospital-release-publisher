@@ -104,6 +104,8 @@
   let configLoadRequestId = 0;
   let preparingConfig = false;
   let planRequestId = 0;
+  const recoveryPanel = document.getElementById('recovery-review');
+  let recoveryBlocked = false, recoveryRecord = null, reviewRevision = 0, historyRevision = 0;
   let gitBranches = [];
   let gitCommits = [];
   let historyPage = 1;
@@ -189,7 +191,7 @@
   function setStatus(message, kind) {
     status.textContent = message || '';
     status.className = `status ${kind || ''}`.trim();
-    if(kind==='error'&&!currentPlan&&!activeJobId){
+    if(kind==='error'&&!currentPlan&&!activeJobId&&recoveryPanel.hidden){
       showExecutionFeedback(message, true);
       setStaticValue(fields.targetImageFlow,'计划未就绪',true);setStaticValue(fields.targetImage,'计划未就绪',true);
       renderPlanError(message);
@@ -292,6 +294,11 @@
   }
 
   function renderExecutionState(config) {
+    if (recoveryBlocked && releaseTarget.value === 'game') {
+      executionState.textContent = '恢复阻断 · 只读';
+      executionState.className = 'state dry-run-state';
+      return;
+    }
     if (dryRun.checked) {
       executionState.textContent = remoteRehearsal.checked ? 'dry run · 远程前置演练' : 'dry run 模式';
       executionState.className = 'state dry-run-state';
@@ -496,7 +503,7 @@
     invalidateDetail();selectedStepKey=key;selectedDetail=null;detailRevision=0;
     renderStepOptions();renderSelectedStep();void loadSelectedDetail();
   }
-  function setView(view){
+  function setView(view, focusId){
     if(!['overview','details','history'].includes(view))return;
     activeView=view;
     for(const name of ['overview','details','history']){
@@ -507,7 +514,7 @@
     if(view!=='details')invalidateDetail();
     if(view==='overview'&&currentPlan)renderPipeline(buildPipelinePhases(visiblePlanSteps()));
     if(view==='details'){renderStepOptions();renderSelectedStep();void loadSelectedDetail();}
-    if(view==='history'&&(!historyLoaded||historyDirty))loadHistory().catch(error=>setStatus(error.message,'error'));
+    if(view==='history'&&(focusId||!historyLoaded||historyDirty))loadHistory(focusId).catch(error=>setStatus(error.message,'error'));
   }
   function lockExecutionInputs(locked){
     for(const control of document.querySelectorAll('#release-form input,#release-form select,#release-form button')){
@@ -956,12 +963,116 @@
     return `${step.title} · ${formatDuration(step.durationMs || 0)}`;
   }
 
+  // Only the server can report this block. History is evidence, never a plan input.
+  function recoveryError(error, target) {
+    return target === 'game' && /^release\/publisher\/game-execution\.json \u2014 现场恢复未完成，禁止自动重试$/.test(error.message);
+  }
+
+  function recoveryFacts(record, outcome) {
+    const steps = Array.isArray(record.stepSummary) ? record.stepSummary : [];
+    const latest = outcome?.latestHistory;
+    const failure = steps.find(s => ['failed','cancelled','interrupted'].includes(s.status))
+      || record.diagnostics?.firstFailure || (latest?.id === record.id && latest.status === record.status && latest.firstFailure);
+    const rows = [
+      ['历史 ID', record.id], ['上次状态', record.status], ['镜像 TAG', record.appTag],
+      ['发布提交', record.releaseCommit || record.gameExecution?.commit],
+      ['失败步骤', [failure?.title, failure?.key || failure?.stepKey].filter(Boolean).join(' · ')]
+    ];
+    const pending = ['由负责人核对当前部署身份、失败步骤的验收结果和现场恢复结论'];
+    function done(key) {
+      const step = steps.find(s => s.key === key);
+      return step ? step.status === 'done' : Array.isArray(record.completedStepKeys) && record.completedStepKeys.includes(key);
+    }
+    if (done('commit-game-cutover') || (record.diagnostics?.cutoverCommitted === true &&
+        !steps.some(s => s.key === 'commit-game-cutover'))) rows.push(['切换证据', 'commit-game-cutover 已完成']);
+    else pending.push('切换完成证据');
+    if (done('apply-database-migrations')) {
+      const logs = steps.find(s => s.key === 'apply-database-migrations')?.logs;
+      const counts = Array.isArray(logs)
+        ? [...logs.join('\n').matchAll(/^database_migrations_applied=([1-9]\d*)\r?$/gm)] : [];
+      rows.push(['数据库迁移', counts.length === 1 ? '已完成，回执记录 ' + counts[0][1] + ' 个脚本' : '迁移步骤已完成，数量未确认']);
+    } else pending.push('迁移适用范围及完成证据');
+    if (!failure) pending.push('失败步骤记录');
+    if (failure?.key === 'verify-game-static-delivery' || failure?.stepKey === 'verify-game-static-delivery')
+      pending.push('双网关静态资源与浏览器验收证据');
+    return [...rows, ['尚待复核', pending.join('。') + '。']];
+  }
+
+  function discardPreview() {
+    invalidatePlanRequest();
+    currentPlan = null;
+    displayedJobId = '';
+    selectedStepKey = '';
+    selectedDetail = null;
+    invalidateDetail();
+    renderStepOptions();
+    renderSelectedStep();
+    renderChangeAnalysis(null);
+    document.getElementById('download-job-log').hidden = true;
+    renderLogs(['暂无执行日志。']);
+  }
+
+  async function readRecovery() {
+    const revision = ++reviewRevision;
+    const list = document.getElementById('recovery-facts');
+    const note = document.getElementById('recovery-note');
+    list.replaceChildren();
+    note.textContent = '正在读取最近的正式游戏记录…';
+    recoveryRecord = null;
+    const current = () => revision === reviewRevision && recoveryBlocked && releaseTarget.value === 'game';
+    try {
+      // Use the same page size as the history tab, so the link opens the original record.
+      for (let page = 1; page <= 10; page++) {
+        const data = await requestJson('/api/history?page=' + page + '&limit=10');
+        if (!current()) return;
+        const item = data.items.find(h => h.releaseTarget === 'game' && h.dryRun !== true);
+        if (item) {
+          if (item.dryRun !== false || item.status !== 'RECOVERY_REQUIRED' || !item.id) break;
+          recoveryRecord = {page, id:item.id};
+          for (const [label, value] of recoveryFacts(item, outcomeData)) {
+            const dt = document.createElement('dt'), dd = document.createElement('dd');
+            dt.textContent = label;
+            dd.textContent = value || '未确认';
+            list.append(dt, dd);
+          }
+          note.textContent = '仅展示历史证据。当前部署与补验收状态见下方，需单独核对。';
+          return;
+        }
+        if (!(page < data.pageCount)) break;
+      }
+      note.textContent = '最近 100 条内未确认对应的正式游戏记录。请在历史中核对，执行仍被阻断。';
+    } catch {
+      if (current()) note.textContent = '历史读取失败，恢复证据未确认。可只读刷新，执行仍被阻断。';
+    }
+  }
+
+  function blockRecovery(message) {
+    recoveryBlocked = true;
+    ++configLoadRequestId;
+    preparingConfig = false;
+    discardPreview();
+    pipeline.replaceChildren();
+    pipeline.inert = false;
+    pipeline.setAttribute('aria-busy','false');
+    document.getElementById('preview-progress').hidden = true;
+    document.getElementById('flow-title').textContent = '恢复复核';
+    recoveryPanel.hidden = false;
+    renderExecutionState();
+    fields.changeAnalysis.textContent = '恢复阻断';
+    for (const field of [fields.targetImage, fields.targetImageFlow]) setStaticValue(field,'无可执行计划',true);
+    showExecutionFeedback('现场恢复未完成，禁止自动重试', true);
+    setStatus(message, 'error');
+    void readRecovery();
+  }
+
   async function loadConfig(resetTargetValues = false, allowAutomaticTarget = true) {
+    ++reviewRevision;
+    recoveryPanel.hidden = true;
+    document.getElementById('flow-title').textContent = '发布预览';
     void loadReleaseStatus();
     const requestId = ++configLoadRequestId;
     preparingConfig = true;
-    invalidatePlanRequest();
-    currentPlan = null;
+    discardPreview();
     setStatus('读取配置中', '');
     renderPlanLoading(resetTargetValues ? null : latestConfig);
     renderProductionImage({});
@@ -981,9 +1092,11 @@
         activeView==='history'?loadHistory():Promise.resolve()
       ]);
       if (requestId !== configLoadRequestId) return;
-      const failed = results.find(result => result.status === 'rejected');
-      if (failed) {
-        throw failed.reason;
+      if (results[0].status === 'rejected') throw new Error('提交列表读取失败：' + results[0].reason.message);
+      if (results[1].status === 'rejected') setStatus('历史读取失败，请在历史页刷新','error');
+      if (recoveryBlocked && releaseTarget.value === 'game') {
+        blockRecovery('现场恢复未完成，禁止自动重试');
+        return;
       }
       const targetSwitched = await loadChangeAnalysis(allowAutomaticTarget);
       if (requestId !== configLoadRequestId) return;
@@ -996,6 +1109,8 @@
       const preview = await plan();
       if (requestId !== configLoadRequestId) return;
       if (preview && currentPlan === preview) setStatus('配置已读取', 'success');
+    } catch (error) {
+      if (requestId === configLoadRequestId) throw error;
     } finally {
       if (requestId === configLoadRequestId) {
         preparingConfig = false;
@@ -1004,11 +1119,18 @@
     }
   }
 
-  async function loadChangeAnalysis(allowAutomaticTarget) {
-    const analysis = await requestJson('/api/changes', {
-      method: 'POST',
-      body: JSON.stringify(payload())
-    });
+  async function loadChangeAnalysis(allowAutomaticTarget, prefix = '') {
+    const requestId = configLoadRequestId, request = payload();
+    let analysis;
+    try {
+      analysis = await requestJson('/api/changes', {method:'POST', body:JSON.stringify(request)});
+    } catch (error) {
+      if (requestId !== configLoadRequestId) return true;
+      if (recoveryError(error, request.releaseTarget)) blockRecovery(prefix + '变化分析受阻，现场恢复未完成');
+      else setStatus(prefix + '变化分析失败：' + error.message, 'error');
+      return true;
+    }
+    if (requestId !== configLoadRequestId) return true;
     renderChangeAnalysis(analysis);
     const recommendedTarget = analysis.recommendedTarget;
     if (allowAutomaticTarget
@@ -1021,10 +1143,38 @@
     return false;
   }
 
-  async function refreshPlanForGitSelection() {
-    const targetSwitched = await loadChangeAnalysis(true);
-    if (!targetSwitched) {
+  async function refreshPlanForGitSelection(action) {
+    const requestId = ++configLoadRequestId;
+    preparingConfig = true;
+    discardPreview();
+    if (recoveryPanel.hidden) renderPlanLoading();
+    else showExecutionFeedback('现场恢复未完成，禁止自动重试', true);
+    try {
+      if (action === 'refresh') {
+        await requestJson('/api/git/refresh', {method: 'POST'});
+        if (requestId !== configLoadRequestId) return;
+        await loadBranches(true);
+      } else if (action === 'branch') await loadCommits();
+    } catch (error) {
+      if (requestId === configLoadRequestId) {
+        preparingConfig = false;
+        setStatus('提交刷新失败：' + error.message, 'error');
+      }
+      return;
+    }
+    if (requestId !== configLoadRequestId) return;
+    const prefix = action === 'refresh' ? '提交列表已刷新，' : '';
+    if (recoveryBlocked && releaseTarget.value === 'game') {
+      blockRecovery(prefix + '现场恢复未完成，禁止自动重试');
+      return;
+    }
+    setStatus(prefix + '正在分析版本变更', '');
+    try {
+      if (await loadChangeAnalysis(true, prefix) || requestId !== configLoadRequestId) return;
+      preparingConfig = false;
       await plan();
+    } finally {
+      if (requestId === configLoadRequestId) preparingConfig = false;
     }
   }
 
@@ -1097,7 +1247,9 @@
   }
 
   async function loadBranches(preserveSelection = false) {
+    const requestId = configLoadRequestId;
     const result = await requestJson('/api/git/branches');
+    if (requestId !== configLoadRequestId) return;
     gitBranches = result.branches || [];
     const currentValue = preserveSelection && gitBranch.dataset.loaded === 'true' && gitBranch.value
       ? gitBranch.value
@@ -1120,11 +1272,13 @@
       ? currentValue
       : result.defaultBranch || gitBranch.options[0].value;
     gitBranch.dataset.loaded = 'true';
-    await loadCommits(false);
+    await loadCommits();
   }
 
-  async function loadCommits(shouldPlan = true) {
+  async function loadCommits() {
+    const requestId = configLoadRequestId;
     const result = await requestJson(`/api/git/commits?branch=${encodeURIComponent(gitBranch.value)}&limit=80`);
+    if (requestId !== configLoadRequestId) return;
     gitCommits = result.commits || [];
     const previousValue = gitCommit.value || 'latest';
     gitCommit.innerHTML = '';
@@ -1139,10 +1293,7 @@
       gitCommit.appendChild(option);
     }
     gitCommit.value = gitCommits.some(commit => commit.hash === previousValue) ? previousValue : 'latest';
-    renderConfig(latestConfig || {});
-    if (shouldPlan) {
-      await refreshPlanForGitSelection();
-    }
+    if (latestConfig?.releaseTarget === releaseTarget.value) renderConfig(latestConfig);
   }
 
   async function refreshCommits() {
@@ -1151,20 +1302,24 @@
     gitRefresh.setAttribute('aria-busy', 'true');
     setStatus('正在刷新远端提交', '');
     try {
-      await requestJson('/api/git/refresh', {method: 'POST'});
-      await loadBranches(true);
-      await refreshPlanForGitSelection();
-      setStatus('提交列表已刷新', 'success');
+      await refreshPlanForGitSelection('refresh');
     } finally {
-      gitRefresh.disabled = false;
+      gitRefresh.disabled = Boolean(activeJobId) || (releaseTarget.value === 'forum' && forumImageMode.value === 'reuse');
       gitRefresh.classList.remove('is-loading');
       gitRefresh.removeAttribute('aria-busy');
     }
   }
 
-  async function loadHistory() {
+  async function loadHistory(focusId) {
+    const revision = ++historyRevision;
     const result = await requestJson(`/api/history?page=${historyPage}&limit=10`);
+    if (revision !== historyRevision) return;
     renderHistory(result);
+    if (focusId) {
+      const card = Array.from(history.querySelectorAll('[data-history-id]')).find(c => c.dataset.historyId === focusId);
+      if (card) { card.tabIndex = -1; card.focus(); card.scrollIntoView({block:'center'}); }
+      else setStatus('历史页已变化，请按历史 ID 核对。','error');
+    }
     historyLoaded=true;historyDirty=false;
     linkSupplementalHistory();
   }
@@ -1179,6 +1334,7 @@
   }
 
   function checkExecutionPreview(request) {
+    if (request.releaseTarget === 'game' && recoveryBlocked) return false;
     if (!formalGame(request)) return true;
     const button = document.getElementById('execute-btn');
     button.disabled = true;
@@ -1204,12 +1360,12 @@
     previewInputs = '';
     if (!activeJobId && !executionSubmitting) {
       document.getElementById('release-diagnostics').replaceChildren();
-      document.getElementById('execute-btn').disabled = formalGame(payload());
+      document.getElementById('execute-btn').disabled = true;
       showExecutionFeedback(dryRun.checked ? '' : '核对中…');
     }
   }
   async function plan() {
-    if(activeJobId)return null;
+    if(activeJobId || (recoveryBlocked && releaseTarget.value === 'game'))return null;
     // loadConfig will submit the latest form once the target and tag are final.
     if(preparingConfig){invalidatePlanRequest();return null;}
     const request=payload(),key=JSON.stringify(request);
@@ -1230,12 +1386,16 @@
         if(requestId!==planRequestId||controller.signal.aborted)return null;
         renderPlan(result);setStatus('发布流程已生成','success');
         previewInputs = key;
-        checkExecutionPreview(payload());
+        document.getElementById('execute-btn').disabled = !checkExecutionPreview(payload());
         if(activeView==='details')void loadSelectedDetail();return result;
       }catch(error){
         if(requestId!==planRequestId||controller.signal.aborted)return null;
+        if (recoveryError(error, request.releaseTarget)) {
+          blockRecovery('计划生成受阻，现场恢复未完成');
+          return null;
+        }
         setStaticValue(fields.targetImageFlow,'发布流程生成失败',true);setStaticValue(fields.targetImage,'发布流程生成失败',true);
-        renderPlanError(error.message);detailError=error.message;renderSelectedStep();setStatus('发布流程生成失败：'+error.message,'error');throw error;
+        renderPlanError(error.message);detailError=error.message;renderSelectedStep();throw new Error('发布流程生成失败：'+error.message);
       }
     })();
     planFlight={key,requestId,controller,promise};
@@ -1247,7 +1407,7 @@
       return;
     }
     const request = payload();
-    if (!checkExecutionPreview(request)) return;
+    if (!checkExecutionPreview(request) || !currentPlan?.previewId || previewInputs !== JSON.stringify(request)) return;
     // Freeze the preview identity before invalidating it. Never resolve latest at submission.
     if (formalGame(request)) request.gitCommit = currentPlan.gitCommit;
     executionSubmitting = true;
@@ -1270,6 +1430,10 @@
       renderJob(job);
       pollJob(job.id).catch(error => setStatus(error.message, 'error'));
     } catch (error) {
+      if (recoveryError(error, request.releaseTarget)) {
+        blockRecovery('执行请求受阻，现场恢复未完成');
+        return;
+      }
       showExecutionFeedback('提交未确认，请先检查活动任务，再刷新计划。' + error.message, true);
       renderLogs([feedback.textContent]);
       throw error;
@@ -1277,7 +1441,7 @@
       executionSubmitting = false;
       if (!activeJobId) lockExecutionInputs(false);
       executeBtn.textContent = '执行流程';
-      executeBtn.disabled = Boolean(activeJobId);
+      executeBtn.disabled = true;
     }
   }
 
@@ -1286,6 +1450,11 @@
     const result = await requestJson('/api/jobs/active?view=summary');
     const job = result && result.job;
     if (!job || !isActiveJobStatus(job.status) || activeJobId) return;
+    ++configLoadRequestId;
+    preparingConfig = false;
+    invalidatePlanRequest();
+    ++reviewRevision;
+    recoveryPanel.hidden = true;
     activeJobId = job.id;
     activeJobCutoverRefreshed = false;
     document.getElementById('execute-btn').disabled = true;
@@ -1336,7 +1505,10 @@
       activeJobId = '';lockExecutionInputs(false);
       document.getElementById('flow-title').textContent='本次执行流程（已结束）';
       void loadReleaseStatus();
-      document.getElementById('execute-btn').disabled = false;
+      document.getElementById('execute-btn').disabled = true;
+      if ((job.status === 'RECOVERY_REQUIRED' || recoveryBlocked) && job.plan?.releaseTarget === 'game') {
+        blockRecovery('执行结束，现场恢复未完成');
+      }
     }
   }
 
@@ -1437,6 +1609,7 @@
     await loadHistory();
   }
 
+  document.getElementById('release-form').addEventListener('submit', event => event.preventDefault());
   document.getElementById('reload-btn').addEventListener('click', () => {
     loadConfig().catch(error => setStatus(error.message, 'error'));
   });
@@ -1459,6 +1632,16 @@
   stepPrev.addEventListener('click',()=>{const list=visiblePlanSteps(),index=list.findIndex(step=>step.key===selectedStepKey);if(index>0)selectStep(list[index-1].key);});
   stepNext.addEventListener('click',()=>{const list=visiblePlanSteps(),index=list.findIndex(step=>step.key===selectedStepKey);if(index>=0&&index<list.length-1)selectStep(list[index+1].key);});
   aggregateLogs.addEventListener('toggle',()=>{if(aggregateLogs.open&&activeView==='details'){if(displayedJobId)void loadSelectedDetail();else renderLogs(['预览尚无执行日志。']);}});
+  document.getElementById('review-refresh').addEventListener('click', () => {
+    if (recoveryPanel.hidden) return;
+    void loadReleaseStatus();
+    void readRecovery();
+  });
+  document.getElementById('review-history').addEventListener('click', () => {
+    historyPage = recoveryRecord?.page || 1;
+    historyDirty = true;
+    setView('history', recoveryRecord?.id);
+  });
   document.getElementById('history-refresh').addEventListener('click',()=>loadHistory().catch(error=>setStatus(error.message,'error')));
   historyPrev.addEventListener('click', () => {
     if (historyPage > 1) {
@@ -1490,8 +1673,8 @@
       forumImageModeLabel: forumImageMode.value === 'reuse' ? '复用生产已有镜像' : '构建并上传新镜像'
     });
     const requestId = ++configLoadRequestId;
-    invalidatePlanRequest();
-    currentPlan = null;
+    preparingConfig = false;
+    discardPreview();
     renderPlanLoading(latestConfig);
     loadRemoteTag(latestConfig || {}, requestId)
       .then(() => requestId === configLoadRequestId && plan())
@@ -1502,15 +1685,13 @@
     plan().catch(error => setStatus(error.message, 'error'));
   });
   gitBranch.addEventListener('change', () => {
-    loadCommits(true).catch(error => setStatus(error.message, 'error'));
+    refreshPlanForGitSelection('branch').catch(error => setStatus(error.message, 'error'));
   });
   gitRefresh.addEventListener('click', () => {
-    refreshCommits().catch(error => setStatus(`提交刷新失败: ${error.message}`, 'error'));
+    refreshCommits().catch(error => setStatus(error.message, 'error'));
   });
   gitCommit.addEventListener('change', () => {
-    invalidatePlanRequest();
-    currentPlan = null;
-    renderConfig(latestConfig || {});
+    if (latestConfig?.releaseTarget === releaseTarget.value) renderConfig(latestConfig);
     refreshPlanForGitSelection().catch(error => setStatus(error.message, 'error'));
   });
   dryRun.addEventListener('change', () => {

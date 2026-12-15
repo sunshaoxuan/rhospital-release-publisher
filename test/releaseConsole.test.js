@@ -389,6 +389,7 @@ test('image refresh shows an unverified candidate and requests only the final pl
     const config={imageName:'sample',releaseTarget:target,suggestedTag:'v1'};
     const context=vm.createContext({
       configLoadRequestId:0,latestConfig:null,currentPlan:null,URLSearchParams,
+      reviewRevision:0,recoveryBlocked:false,recoveryPanel:{},discardPreview(){},document:{getElementById:()=>({})},
       releaseTarget:{value:target},forumImageMode:{value:mode},activeView:'overview',
       appTag:{value:edited?'manual':'v1'},appTagEdited:edited,fields,
       loadReleaseStatus(){},invalidatePlanRequest(){},setStatus(){},renderProductionImage(){},
@@ -421,7 +422,7 @@ test('image refresh shows an unverified candidate and requests only the final pl
 test('formal latest pins the exact preview SHA without reselecting, falling forward or replaying',async()=>{
  const source=appSource(),sha='a'.repeat(40),calls=[],button={},feedback={classList:{toggle(){}}};
  const request={releaseTarget:'game',dryRun:false,gitCommit:'latest',appTag:'v1'};
- const context=vm.createContext({feedback,executionSubmitting:false,
+ const context=vm.createContext({feedback,executionSubmitting:false,recoveryBlocked:false,recoveryError:()=>false,
    currentPlan:{previewId:'id',gitCommit:sha,changeAnalysis:{targetCommit:sha},config:{execution:{commit:sha}},releaseTarget:'game',dryRun:false},
    previewInputs:JSON.stringify(request),payload:()=>({...request}),activeJobId:'',planRequestId:0,planFlight:null,
    document:{getElementById:()=>button},setStatus(){},renderLogs(){},lockExecutionInputs(){},renderJob(){},pollJob:async()=>{},
@@ -460,14 +461,15 @@ test('formal latest pins the exact preview SHA without reselecting, falling forw
 function previewHarness(){
  const source=appSource(),calls=[],rendered=[],statuses=[],errors=[];
  const field=()=>({classList:{contains:()=>false}});
- const context=vm.createContext({AbortController,activeJobId:'',planFlight:null,planRequestId:0,activeView:'overview',displayedJobId:'',currentPlan:null,selectedDetail:null,
+ const context=vm.createContext({AbortController,recoveryBlocked:false,recoveryPanel:{},reviewRevision:0,discardPreview(){},activeJobId:'',planFlight:null,planRequestId:0,activeView:'overview',displayedJobId:'',currentPlan:null,selectedDetail:null,
   preparingConfig:false,executionSubmitting:false,dryRun:{checked:true},showExecutionFeedback(){},formalGame:()=>false,checkExecutionPreview(){},
   document:{getElementById:()=>({replaceChildren(){}})},
   payload:()=>context.inputs,inputs:{appTag:'one'},fields:{targetImageFlow:field(),targetImage:field(),productionImageFlow:field()},
   pipeline:{setAttribute(){}},setStatus:(...args)=>statuses.push(args),renderPlanLoading(){},renderStepOptions(){},renderSelectedStep(){},invalidateDetail(){},
   setStaticValue(){},renderPlanError:message=>errors.push(message),renderPlan:plan=>rendered.push(plan),loadSelectedDetail(){},
   requestJson:(url,options)=>new Promise((resolve,reject)=>calls.push({url,options,resolve,reject}))});
- vm.runInContext(source.slice(source.indexOf('  function invalidatePlanRequest()'),source.indexOf('  async function execute()')),context);
+ vm.runInContext(source.slice(source.indexOf('  function recoveryError('),source.indexOf('  function discardPreview('))+
+   source.slice(source.indexOf('  function invalidatePlanRequest()'),source.indexOf('  async function execute()')),context);
  return {context,calls,rendered,statuses,errors};
 }
 test('a mode change during config waits for the resolved tag and sends only the final request',async()=>{
@@ -529,7 +531,7 @@ test('selected-step responses require current tab selection epoch source and ser
 
 test('unavailable plan errors end loading while active job details remain visible',()=>{
  const source=appSource(),messages=[],fields={targetImageFlow:{},targetImage:{}};
- const context=vm.createContext({status:{textContent:'',className:''},fields,currentPlan:null,activeJobId:'',showExecutionFeedback(){},
+ const context=vm.createContext({recoveryPanel:{hidden:true},status:{textContent:'',className:''},fields,currentPlan:null,activeJobId:'',showExecutionFeedback(){},
   pipeline:{getAttribute:()=> 'true'},setStaticValue:(field,value)=>{field.value=value;},renderPlanError:message=>messages.push(message)});
  vm.runInContext(source.slice(source.indexOf('  function setStatus('),source.indexOf('  function ',source.indexOf('  function setStatus(')+5)),context);
  context.setStatus('version locked','error');assert.equal(fields.targetImage.value,'计划未就绪');assert.deepEqual(messages,['version locked']);
@@ -551,4 +553,93 @@ test('stage receipt survives formal step logs and retained history with independ
  assert.deepEqual(history.stepSummary[0].logs,plan.steps[0].logs);
  assert.match(format(logs.join('\n')), /网关 A.*实传正文 0 B.*100%\）\n网关 B.*实传正文 20 B/);
  assert.equal(format('gateway_static_delta=broken'),'gateway_static_delta=broken');
+});
+
+const recoveryMessage='release/publisher/game-execution.json \u2014 现场恢复未完成，禁止自动重试';
+test('recovery facts use explicit completion and anchored migration output for the same history identity',()=>{
+ const {recoveryFacts,recoveryError}=previewHarness().context;
+ assert(recoveryError(Error(recoveryMessage),'game'));
+ assert(!recoveryError(Error(recoveryMessage),'forum'));
+ assert(!recoveryError(Error('现场恢复未完成，禁止自动重试'),'game'));
+ const entry={id:'game',appTag:'v2',status:'RECOVERY_REQUIRED',releaseCommit:'b'.repeat(40),
+   stepSummary:[{key:'commit-game-cutover',status:'done'},
+     {key:'apply-database-migrations',status:'done',logs:['echo "database_migrations_applied=7"','database_migrations_applied=2']},
+     {key:'verify-game-static-delivery',title:'浏览器验收',status:'failed'}]};
+ const facts=Object.fromEntries(recoveryFacts(entry,null));
+ assert.equal(facts['发布提交'],entry.releaseCommit);
+ assert.match(facts['失败步骤'],/verify-game-static-delivery/);
+ assert.match(facts['切换证据'],/已完成/);
+ assert.match(facts['数据库迁移'],/2 个脚本/);
+ assert.match(facts['尚待复核'],/双网关/);
+ entry.stepSummary[1].logs.pop();
+ assert.match(Object.fromEntries(recoveryFacts(entry,null))['数据库迁移'],/数量未确认/);
+ entry.stepSummary=[{key:'commit-game-cutover',status:'pending'}];
+ entry.completedStepKeys=['commit-game-cutover'];
+ const unrelated={latestHistory:{...entry,id:'other',firstFailure:{stepKey:'wrong'}}};
+ const missing=Object.fromEntries(recoveryFacts(entry,unrelated));
+ assert.equal(missing['切换证据'],undefined);
+ assert.equal(missing['数据库迁移'],undefined);
+ assert.equal(missing['失败步骤'],'');
+});
+
+test('analysis, plan and commit errors stay distinct and obsolete analysis cannot replace recovery',async()=>{
+ const h=previewHarness(),c=h.context,source=appSource(),blocks=[];
+ Object.assign(c,{configLoadRequestId:1,releaseTarget:{value:'game'},inputs:{releaseTarget:'game',appTag:'v1'},
+   renderChangeAnalysis(){throw Error('stale analysis rendered');},loadBranches:async()=>{},
+   blockRecovery(message){blocks.push(message);c.recoveryBlocked=true;c.invalidatePlanRequest();}});
+ vm.runInContext(source.slice(source.indexOf('  async function loadChangeAnalysis('),source.indexOf('  async function loadRemoteTag(')),c);
+ const old=c.loadChangeAnalysis(true);
+ const refresh=c.refreshPlanForGitSelection('refresh');
+ h.calls[1].resolve({});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.calls[2].url,'/api/changes');
+ h.calls[2].reject(Error(recoveryMessage));
+ await refresh;
+ assert.match(blocks[0],/提交列表已刷新，变化分析受阻/);
+ h.calls[0].resolve({targets:{}});assert.equal(await old,true);
+ assert.equal(await c.plan(),null);assert.equal(h.calls.length,3);
+ c.recoveryBlocked=false;
+ const plan=c.plan();h.calls[3].reject(Error(recoveryMessage));await plan;
+ assert.match(blocks[1],/计划生成受阻/);
+ c.recoveryBlocked=false;
+ const failed=c.refreshPlanForGitSelection('refresh');
+ h.calls[4].reject(Error('git offline'));await failed;
+ assert.match(h.statuses.at(-1)[0],/^提交刷新失败/);
+ const analysis=c.loadChangeAnalysis(true);
+ h.calls[5].reject(Error('bad diff'));await analysis;
+ assert.match(h.statuses.at(-1)[0],/^变化分析失败/);
+ assert.equal(blocks.length,2);
+});
+
+test('read-only recovery discards plans and details, ignores stale history and blocks every game mode',async()=>{
+ const h=previewHarness(),c=h.context,source=appSource(),nodes={},rows=[];
+ const node=id=>nodes[id]??={replaceChildren(){},append(dt,dd){rows.push([dt.textContent,dd.textContent]);}};
+ Object.assign(c,{releaseTarget:{value:'game'},inputs:{releaseTarget:'game',dryRun:true,appTag:'v1'},
+   configLoadRequestId:1,feedback:{classList:{toggle(){}}},outcomeData:null,renderLogs(){},renderExecutionState(){},
+   renderChangeAnalysis(){},document:{getElementById:node,createElement:()=>({})}});
+ c.pipeline.replaceChildren=()=>{};
+ c.fields.changeAnalysis={};
+ vm.runInContext(source.slice(source.indexOf('  function discardPreview('),source.indexOf('  async function loadConfig('))+
+   source.slice(source.indexOf('  function showExecutionFeedback('),source.indexOf('  function invalidatePlanRequest()'))+
+   source.slice(source.indexOf('  async function execute()'),source.indexOf('  async function resumeActiveJob(')),c);
+ const pending=c.plan();
+ c.currentPlan={previewId:'old'};c.selectedDetail={key:'old'};c.previewInputs=JSON.stringify(c.inputs);
+ c.blockRecovery('blocked');
+ assert.equal(c.currentPlan,null);assert.equal(c.selectedDetail,null);assert.equal(c.previewInputs,'');
+ assert.equal(node('execute-btn').disabled,true);assert.equal(h.calls[0].options.signal.aborted,true);
+ h.calls[0].resolve({previewId:'obsolete'});await pending;assert.deepEqual(h.rendered,[]);
+ const read=c.readRecovery();
+ const item={releaseTarget:'game',dryRun:false,id:'wanted',status:'RECOVERY_REQUIRED'};
+ h.calls[2].resolve({items:[{...item,releaseTarget:'forum',id:'forum'},{...item,dryRun:true,id:'dry'},item]});
+ await read;
+ h.calls[1].resolve({items:[{...item,id:'stale'}]});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(c.recoveryRecord.id,'wanted');assert.equal(rows[0][1],'wanted');
+ for(const dryRun of [true,false]){
+   c.inputs.dryRun=dryRun;c.currentPlan={previewId:'old'};c.previewInputs=JSON.stringify(c.inputs);
+   await c.execute();assert.equal(c.checkExecutionPreview(c.inputs),false);
+ }
+ assert.equal(c.checkExecutionPreview({releaseTarget:'forum'}),true);
+ const unavailable=c.readRecovery();h.calls[3].reject(Error('offline'));await unavailable;
+ assert.equal(c.recoveryRecord,null);assert.match(node('recovery-note').textContent,/历史读取失败/);
+ assert.deepEqual(h.calls.slice(1).map(x=>[x.url,x.options]),Array(3).fill(['/api/history?page=1&limit=10',undefined]));
 });
