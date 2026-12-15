@@ -58,7 +58,15 @@ test('missing ownership, protocol drift and authority escalation fail before any
 
 test('application Node checks export immutable declared inputs, strip host secrets and require terminal completion',t=>{
  const root=fixture(t),data=read(root),entry='release/publisher/checks/fixture.mjs';
- put(root,entry,"if(process.env.RELEASE_TEST_SECRET)process.exit(9);console.log('fixture_check=PASS');\n");
+ put(root,entry,`if(process.env.RELEASE_TEST_SECRET)process.exit(9);
+ if(process.argv.includes('--fail')){
+  console.error('fixture_evidence='+JSON.stringify({gateway:'edge-1',host:'example.test',route:'/demo',
+   state:{cookie:'private-value'},failedResponses:[{status:410,url:'https://demo.test/assets/demo.js?token=private-value'}]}));
+  console.error('Authorization: Bearer private-value');
+  console.error('fixture_validation=FAIL Error: 2 asset responses missed X-Cache');
+  process.exitCode=7;
+ }
+ console.log('fixture_check=PASS');\n`);
  data.inputs.push(entry);data.nodeChecks.push({id:'application.fixture-node',entrypoint:entry,completion:{kind:'marker',value:'fixture_check=PASS'}});put(root,PROFILE,JSON.stringify(data));
  const env={...process.env};for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE'])delete env[key];
  const git=(...args)=>execFileSync('git',['-C',root,...args],{env,encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim();git('init');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','node check');
@@ -71,6 +79,25 @@ test('application Node checks export immutable declared inputs, strip host secre
  assert.equal(validateCompletion(data.nodeChecks.at(-1).completion,'fixture_check=PASS\ntruncated'),false);
  assert.equal(validateCompletion({kind:'json',protocol:'fixture-v1'},'{"status":"PASS","protocol":"wrong"}'),false);
  assert.throws(()=>runApplicationNodeCheck({root,candidate,id:'application.fixture-node',expectedPolicy},{launch:()=>({status:0,stdout:'fixture_check=PASS\ntruncated'})}),/completion protocol/);
+ const options={root,candidate,id:'application.fixture-node',expectedPolicy,timeoutSeconds:5};
+ const cli=spawnSync(process.execPath,[path.join(__dirname,'../scripts/run-application-check.mjs'),
+  '--root',root,'--candidate',candidate,'--check',options.id,'--policy-hash',expectedPolicy,'--timeout','5','--','--fail'],
+  {encoding:'utf8',env,windowsHide:true});
+ assert.equal(cli.status,1);assert.equal(cli.stdout,'');
+ for(const part of ['application.fixture-node','"exit":7','edge-1','demo.js','410','2 asset responses missed X-Cache'])
+  assert.ok(cli.stderr.includes(part),cli.stderr);
+ assert.doesNotMatch(cli.stderr,/private-value|Bearer|token=|fixture_check=PASS/);
+ for(const [result,reason] of [
+  [{status:null,error:{code:'ETIMEDOUT'},signal:'SIGTERM'},'timeout'],
+  [{status:null,error:{code:'ENOBUFS'}},'output-limit'],
+  [{status:null,signal:'SIGKILL'},'signal'],
+  [{status:0,stdout:''},'completion protocol missing or invalid']
+ ]){
+  assert.throws(()=>runApplicationNodeCheck(options,{launch:()=>({...result,stderr:'x'.repeat(100000)+'\nCookie: private-value'})}),
+   error=>error.message.includes('"reason":"'+reason+'"')&&!error.message.includes('private-value')&&error.message.length<=3000);
+ }
+ assert.throws(()=>runApplicationNodeCheck(options,{launch(){throw Object.assign(Error('private-value'),{code:'ENOENT'});}}),
+  error=>/process-error.*ENOENT/.test(error.message)&&!error.message.includes('private-value'));
 });
 
 test('a new business check changes only application policy and preserves mandatory stage ordering',t=>{
