@@ -520,8 +520,6 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 #execution-feedback.error { color: #9f1d12; border-color: currentColor; }
-#select-preview-commit[hidden] { display: none; }
-#select-preview-commit { width: 100%; margin-bottom: 8px; }
 
 .actions {
   display: flex;

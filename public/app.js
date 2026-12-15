@@ -112,7 +112,6 @@
   let executionSubmitting = false;
   let previewInputs = '';
   const feedback = document.getElementById('execution-feedback');
-  const selectPreview = document.getElementById('select-preview-commit');
   let activeJobCutoverRefreshed = false;
   let appTagEdited = false;
   let activeView='overview', currentPlan=null, displayedJobId='', selectedStepKey='', selectedDetail=null;
@@ -1101,7 +1100,6 @@
   function showExecutionFeedback(message, error = false) {
     feedback.textContent = message;
     feedback.classList.toggle('error', error);
-    selectPreview.hidden = true;
   }
 
   function formalGame(request) {
@@ -1115,23 +1113,16 @@
     const sha = currentPlan?.gitCommit;
     if (previewInputs !== JSON.stringify(request) || !currentPlan?.previewId ||
         currentPlan.dryRun !== false || currentPlan.releaseTarget !== 'game' ||
-        !/^[a-f0-9]{40}$/.test(sha) || currentPlan.changeAnalysis?.targetCommit !== sha) {
+        !/^[a-f0-9]{40}$/.test(sha) || currentPlan.changeAnalysis?.targetCommit !== sha ||
+        currentPlan.config?.execution?.commit !== sha) {
       showExecutionFeedback('尚未提交。请等待正式计划生成，或刷新后核对提交。', true);
       return false;
     }
-    if (request.gitCommit !== sha) {
-      const available = request.gitCommit === 'latest' && gitCommits.some(item => item.hash === sha);
-      showExecutionFeedback(available
-        ? '尚未执行。正式发布需明确选择本次预览的 master 提交。选择后请核对计划，再点执行流程。'
-        : '尚未执行。提交列表与预览不一致，请刷新提交列表。', true);
-      if (available) {
-        selectPreview.textContent = '选择预览提交 ' + sha.slice(0, 12);
-        selectPreview.title = sha;
-        selectPreview.hidden = false;
-      }
+    if (request.gitCommit !== 'latest' && request.gitCommit !== sha) {
+      showExecutionFeedback('尚未执行。所选提交与预览不一致，请刷新计划。', true);
       return false;
     }
-    showExecutionFeedback('正式计划已就绪 · ' + sha.slice(0, 12) + ' · ' + currentPlan.imageTag);
+    showExecutionFeedback('已锁定 master · ' + sha.slice(0, 12) + ' · ' + currentPlan.imageTag);
     button.disabled = false;
     return true;
   }
@@ -1178,6 +1169,8 @@
     }
     const request = payload();
     if (!checkExecutionPreview(request)) return;
+    // Freeze the preview identity before invalidating it. Never resolve latest at submission.
+    if (formalGame(request)) request.gitCommit = currentPlan.gitCommit;
     executionSubmitting = true;
     const executeBtn = document.getElementById('execute-btn');
     executeBtn.disabled = true;
@@ -1367,14 +1360,6 @@
 
   document.getElementById('reload-btn').addEventListener('click', () => {
     loadConfig().catch(error => setStatus(error.message, 'error'));
-  });
-  selectPreview.addEventListener('click', () => {
-    const request = payload();
-    if (activeJobId || executionSubmitting || !formalGame(request) || request.gitCommit !== 'latest') return;
-    checkExecutionPreview(request);
-    if (selectPreview.hidden) return;
-    gitCommit.value = currentPlan.gitCommit;
-    gitCommit.dispatchEvent(new Event('change'));
   });
   document.getElementById('execute-btn').addEventListener('click', () => {
     execute().catch(error => setStatus(error.message, 'error'));
