@@ -106,7 +106,7 @@ const groups=[
  {key:'publisher-recovery',tests:['test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/gameSupplementalVerification.test.js','test/fatalRollbackEvaluator.test.js'],inputs:RECOVERY_INPUTS},
  {key:'publisher-version',tests:['test/publisherVersionScope.test.js'],inputs:['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js']},
  {key:'publisher-plugin',tests:['test/releaseWorktree.test.js'],inputs:pluginInputs},
- {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','docs/design/game-execution.example.json']},
+ {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','scripts/game-static-assets.mjs','test/gameStaticAssets.test.js','docs/design/game-execution.example.json']},
  {key:'publisher-source',tests:['test/fullGateScope.test.js'],inputs:SOURCE_INPUTS}
 ];
 function safePath(file){
@@ -135,7 +135,7 @@ function planChanges(repository,changedPaths){
   else if(['test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/gameRecoverySafety.test.js','test/gameTechnologyFormatCutover.test.js','scripts/game-service-recovery.mjs','scripts/game-service-recovery.py'].includes(file))keys=['publisher-recovery'];
   else if(['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js'].includes(file))keys=['publisher-version'];
   else if(['src/releasePublisherCore.js','src/gameExecution.js','src/releasePlanSources.js',...APPLICATION_POLICY_INPUTS].includes(file)||file==='src/codegraphPrerequisites.py')keys=['publisher-plan','publisher-source','publisher-console','publisher-recovery'];
-  else if(['test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js'].includes(file))keys=['publisher-plan'];
+  else if(['scripts/game-static-assets.mjs','test/gameStaticAssets.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js'].includes(file))keys=['publisher-plan'];
   else if(["scripts/verify-game-static-delivery.mjs","scripts/verify-relations-release.mjs","scripts/verify-emergency-guard-release.mjs","test/gameStaticDeliveryVerifier.test.js","test/relationsReleaseVerifier.test.js","test/emergencyGuardRelease.test.js"].includes(file)||file==='test/chromeTargetLifecycle.test.js')keys=['publisher-plan'];
   else if(['src/gameSupplementalVerification.js','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js'].includes(file))keys=['publisher-recovery'];
   else if(['test/gameDeploymentTransaction.test.js'].includes(file))keys=['publisher-recovery'];
@@ -151,7 +151,7 @@ function planChanges(repository,changedPaths){
   for(const key of keys)selected.add(key);
  }
  if(unmapped.length)throw new Error('UNMAPPED_CHANGE: '+unmapped.join(', '));
- const checks=groups.filter(g=>selected.has(g.key)).map(g=>({...g,kind:'node-tests',inputs:[...new Set(g.inputs)],timeoutSeconds:g.key==='publisher-plan'?420:g.key==='publisher-recovery'?300:180}));
+ const checks=groups.filter(g=>selected.has(g.key)).map(g=>({...g,kind:'node-tests',inputs:[...new Set(g.inputs)],timeoutSeconds:g.key==='publisher-plan'?(process.platform==='win32'?900:420):g.key==='publisher-recovery'?300:180}));
  if(docs.length)checks.unshift({key:'documents',kind:'documents',inputs:docs,timeoutSeconds:30});
  return {schema:1,repository,changedPaths:paths,checks,scope:'local-change',productionActions:false};
 }

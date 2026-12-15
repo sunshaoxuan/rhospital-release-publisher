@@ -3982,6 +3982,11 @@ test('master executor rejects incomplete evidence, missing adapters and recovery
   const steps = [...policy.prepare, ...policy.image].map(key => ({key, executable:true, productionAction:key==='publish-image'}));
   assert.deepEqual(executor.bind(policy, [...steps, {key:'unrequested-check',executable:true}], false, false), steps);
   assert.throws(() => executor.validate({...policy, version:1}), /版本/);
+  const {gatewayProbePath, ...missingProbe} = policy;
+  assert.throws(() => executor.validate(missingProbe), /gatewayProbePath/);
+  for (const value of [null, 1, [], '', '/', 'sw.js', '//sw.js', '/../x', '/x%2fy', '/a?b', '/a;b', '/x#y', '/x\n']) {
+    assert.throws(() => executor.validate({...policy, gatewayProbePath:value}), /gatewayProbePath/);
+  }
   assert.throws(() => executor.validate({...policy,baseline:{...policy.baseline,commit:'latest'}}), /基线/);
   assert.throws(() => executor.instructions({...policy,admission:{...policy.admission,modes:['deploy']}},false,false), /未授权/);
   assert.throws(() => executor.instructions({...policy,rehearsal:null},true,true), /演练/);
@@ -4023,6 +4028,7 @@ test('master executor pins origin, checks history and stops on write failure', a
   assert.throws(() => analyzeReleaseChanges(root,{},env), /game-execution.json/);
   const policy = structuredClone(require('../docs/design/game-execution.example.json'));
   policy.baseline.commit = base;
+  policy.gatewayProbePath = '/js/declared.js';
   policy.admission.checks = policy.admission.checks.filter(id => id !== 'apply-database-migrations');
   policy.deploy = policy.deploy.filter(key => !['validate-game-database-migration-compatibility',
     'apply-database-migrations','validate-game-startup-contract'].includes(key));
@@ -4054,6 +4060,10 @@ test('master executor pins origin, checks history and stops on write failure', a
   assert.deepEqual(plan.steps.map(step=>step.key),[...policy.prepare,...policy.deploy]);
   const imagePlan = createPlanCore(root,{...request,includeStackDeploy:false},env);
   assert.deepEqual(imagePlan.steps.map(step=>step.key),[...policy.prepare,...policy.image]);
+  for (const bound of [plan,imagePlan]) {
+    const step = bound.steps.find(item=>item.key==='validate-game-static-delivery-prerequisites');
+    assert.deepEqual(step.command.match(/--probe-path [^;\s]+/g), ['--probe-path /js/declared.js']);
+  }
   const writes = plan.steps.filter(step=>step.productionAction).map(step=>step.command);
   let attempts = 0;
   const runCommand = async (cwd,command,environment,chunk) => {

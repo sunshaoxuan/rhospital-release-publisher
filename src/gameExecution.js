@@ -17,10 +17,18 @@ function list(value, pattern, label) {
     && value.every(s => typeof s === 'string' && pattern.test(s) && !s.split('/').includes('..')), label);
 }
 
+function validateGatewayProbePath(value) {
+  check(typeof value === 'string' && value.length <= 512
+    && /^(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$/.test(value)
+    && !value.includes('..'), 'gatewayProbePath 必须是规范的公开资源路径');
+  return value;
+}
+
 function validate(data) {
-  fields(data, ['version','target','gateway','scope','baseline','cutover','standby','rehearsal','admission',
+  fields(data, ['version','target','gateway','gatewayProbePath','scope','baseline','cutover','standby','rehearsal','admission',
     'prepare','image','deploy','results']);
   check(data.version === 2 && data.target === 'game' && data.gateway === 'game-static', '不支持的版本、目标或网关');
+  validateGatewayProbePath(data.gatewayProbePath);
   fields(data.scope, ['paths','prefixes']);
   list(data.scope.paths, /^[\w][\w./-]*$/, 'scope.paths');
   list(data.scope.prefixes, /^[\w][\w./-]*\/$/, 'scope.prefixes');
@@ -167,4 +175,4 @@ function checkSelection(policy, assessment) {
     '资材与影响评估检查集合不一致');
 }
 
-module.exports = {instructions, assertAdmission, checkSelection, baseline, load, validate, matches, bind, evidence};
+module.exports = {validateGatewayProbePath, instructions, assertAdmission, checkSelection, baseline, load, validate, matches, bind, evidence};
