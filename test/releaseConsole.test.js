@@ -317,6 +317,38 @@ test('preview details are immutable bounded expiring read-only snapshots',()=>{
  const server=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8'),execute=server.slice(server.indexOf("pathname === '/api/execute'"),server.indexOf("pathname === '/api/jobs/active'"));
  assert(execute.includes('prepareReleaseRequest(body, true)'));assert(!execute.includes('previewStore'));
 });
+test('worktree preparation yields the job and cancellation holds its lease until cleanup', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
+  const setup=Promise.withResolvers(), cleanup=Promise.withResolvers(), started=Promise.withResolvers();
+  const jobs=new Map(), jobControllers=new Map();
+  let released=false, executed=false;
+  const context=vm.createContext({
+    jobs,jobControllers,AbortController,console,process:{env:{}},
+    projectRoot:'source',publisherRepositoryRoot:'publisher',publisherOperationLock:'lock',
+    hasActivePublisherJobs:()=>false, acquireOperationLock:()=>({release(){released=true;}}),
+    persistJobs(){},pruneJobs(){},createReleaseWorktree:()=>setup.promise,
+    removeReleaseWorktree(){started.resolve();return cleanup.promise;},
+    executePlan(){executed=true;},buildReleaseDiagnostics:()=>({})
+  });
+  vm.runInContext(source.slice(source.indexOf('function createExecutionJob('),source.indexOf('function pruneJobs(')),context);
+  const job=context.createExecutionJob({gitCommit:'a'.repeat(40)});
+  assert.equal(job.status,'RUNNING');
+  assert.equal(job.plan,null);
+  assert.equal(executed,false);
+  context.cancelExecutionJob(job.id);
+  setup.resolve('isolated');
+  await started.promise;
+  assert.equal(released,false);
+  assert.throws(()=>context.createExecutionJob({}),/已有发布任务/);
+  cleanup.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(executed,false);
+  assert.equal(job.status,'CANCELLED');
+  assert.equal(job.executionProjectRoot,'');
+  assert.equal(jobControllers.size,0);
+  assert.equal(released,true);
+});
+
 function previewHarness(){
  const source=appSource(),calls=[],rendered=[],statuses=[],errors=[];
  const field=()=>({classList:{contains:()=>false}});

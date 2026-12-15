@@ -116,6 +116,8 @@ CLI 还支持 `--commit`、`--remote`、`--workspace`、`--receipts`、`--depend
 
 替换占位值且计划审阅完成后，才将同一请求交给 `POST /api/execute` 并记录唯一 job。`dryRun=false` 使前缀真实执行，必须保留 `boundary=before-production`。当前游戏首个生产动作通常为 `publish-image`，每次以实际计划核对，不写死目标或绕过步骤。
 
+请求准入后，任务编号可在隔离工作树准备期间返回。此时 `RUNNING` 且 `plan=null` 表示计划尚未开始。准备期间取消会等待 Git 结束并清理已创建的工作树，不启动计划。清理完成前仍占用任务锁。
+
 跟踪原 job，超时报告实际卡点，不并行重启同输入。最终核对 `BEFORE_PRODUCTION_PASS`、`productionActions=0`、实际 `stoppedBefore`、检查 `selected/executed/reused/pending`、取消/失败及隔离树清理。必需单元 pending 不能判为通过。
 
 正式 Source 复用拥有输入匹配的回执。现行游戏 `test-game-backend` 在 scoped Source 通过后只编译打包，不重复测试；镜像、迁移包、现场只读准入和生产门禁保持独立职责。全产品回归仅允许有全局影响证据或明确用户要求。
