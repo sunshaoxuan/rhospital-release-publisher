@@ -60,3 +60,9 @@ function attest(request,observedAt,site,original,database,gateways,observerPriva
 第二轮 recovery 75/82，真实非 root 测试文件被 secure_file 拒绝。范围补充 test/gameDeploymentTransaction.test.js，仅在隔离样本验证真实拒绝后模拟该临时目录的 root 属主，生产逻辑不变。git commit 重算 documents、recovery，继续 plan、source，复用 policy、runner、console。
 
 第三轮 plan 163/168。Linux 路径、缺少 PowerShell、POSIX 隔离命令和 Windows 文件锁跳过导致门禁阻断。范围补充 test/releasePublisherCore.test.js 和 test/chromeTargetLifecycle.test.js，使用真实 PowerShell 7.4.19、已有隔离 shim、Linux flock，保留 Windows 分支和零跳过要求。git commit 重算 documents、plan，继续 source，复用 policy、runner、console、recovery。
+
+隔离控制台首次使用空配置，config 返回 400。补齐隔离别名注册且移除现场采样目标，仅重跑 python .qa/check.py，原生七组结果仍有效。
+
+交付复核：候选 de6ae37f487f0c53d9c3bf75c35eaef862062168，策略 blob 981a18b2d060f2a1c92c9c7c42806d231bcf5edd。原生 documents 通过，policy 13、runner 10、console 32、recovery 82、plan 168、source 7，全通过且零跳过。复查调用链仅从 Git 物化旧执行器及其直接依赖，独立审批与现场验签，禁用一般恢复命令和任意路径。既有计划、事务、数据库、镜像、现场和论坛安全检查保留。Linux 适配仅限隔离测试，不替代 Windows 验收。
+
+隔离运行 0.2.0+de6ae37f。Chromium 检查按钮禁用、事故展示和不可执行差异，页面异常 0，控制台只有预期 /api/changes 400 恢复阻断。[隔离截图](../evidence/game-recovery-review.png)。未连接游戏现场。新增截图和本记录只影响 documents，git commit 原生静态检查后以任务基线执行 source 复用六组及核对合并范围的文档回执。待 Windows 正式升级、本机黑盒、应用声明、受信归档、运维采集与分次独立授权。
