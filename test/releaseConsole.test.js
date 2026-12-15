@@ -349,6 +349,45 @@ test('worktree preparation yields the job and cancellation holds its lease until
   assert.equal(released,true);
 });
 
+test('image refresh shows an unverified candidate and requests only the final plan', async () => {
+  const source=appSource();
+  for (const [target,mode,edited,suggestion,expected] of [
+    ['game','build',false,'v1','v1'], ['game','build',false,'v2','v2'],
+    ['game','build',true,'v2','manual'], ['forum','reuse',false,'v2','live']
+  ]) {
+    const fields={targetImageFlow:{},targetImage:{}}, plans=[];
+    const config={imageName:'sample',releaseTarget:target,suggestedTag:'v1'};
+    const context=vm.createContext({
+      configLoadRequestId:0,latestConfig:null,currentPlan:null,URLSearchParams,
+      releaseTarget:{value:target},forumImageMode:{value:mode},activeView:'overview',
+      appTag:{value:edited?'manual':'v1'},appTagEdited:edited,fields,
+      loadReleaseStatus(){},invalidatePlanRequest(){},setStatus(){},renderProductionImage(){},
+      renderConfig(value){context.latestConfig=value;},setStaticValue(field,value){field.textContent=value;},
+      pipeline:{replaceChildren(){},setAttribute(){}},setLoadingValue(){},loadBranches(){},
+      loadChangeAnalysis:async()=>false,plan:async()=>plans.push(context.appTag.value),
+      requestJson:async url=>{
+        if(url.startsWith('/api/config?'))return config;
+        assert.match(url,/^\/api\/remote-tag\?/);
+        assert.equal(fields.targetImageFlow.textContent,'sample:'+(edited?'manual':'v1')+'（待核验）');
+        assert.equal(plans.length,0);
+        return {resolved:true,appTag:'live',suggestedTag:suggestion};
+      }
+    });
+    vm.runInContext(source.slice(source.indexOf('  function renderPendingImage('),source.indexOf('  function renderPlanError('))+
+      source.slice(source.indexOf('  async function loadConfig('),source.indexOf('  async function loadChangeAnalysis('))+
+      source.slice(source.indexOf('  async function loadRemoteTag('),source.indexOf('  async function loadBranches(')),context);
+    await context.loadConfig();
+    assert.deepEqual(plans,[expected]);
+    assert.equal(fields.targetImage.textContent,'sample:'+expected+'（待核验）');
+    context.requestJson=async()=>({suggestedTag:'obsolete',appTag:'obsolete'});
+    await context.loadRemoteTag(config,0);
+    assert.equal(context.appTag.value,expected);
+    assert.equal(context.renderPendingImage({...config,releaseTarget:'other'}),false);
+    context.appTag.value='invalid tag';
+    assert.equal(context.renderPendingImage(config),false);
+  }
+});
+
 function previewHarness(){
  const source=appSource(),calls=[],rendered=[],statuses=[],errors=[];
  const field=()=>({classList:{contains:()=>false}});
