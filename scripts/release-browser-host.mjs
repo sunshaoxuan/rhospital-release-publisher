@@ -289,12 +289,12 @@ function withProbeQuery(rawUrl, probeKey) {
   url.searchParams.set('releaseProbe', probeKey);
   return url.toString();
 }
-async function evaluate(client, expression) {
+async function evaluate(client, expression, timeoutMs) {
   const result = await client.send('Runtime.evaluate', {
     expression,
     awaitPromise: true,
     returnByValue: true
-  });
+  }, timeoutMs);
   if (result.exceptionDetails) {
     throw new Error(result.exceptionDetails.text || 'Runtime evaluation failed');
   }
@@ -533,14 +533,14 @@ async function runChromeProbe({
   cdpTimeoutMs = DEFAULT_CDP_TIMEOUT_MS,
   readyExpression,
   cookieName
-}) {
+}, withTarget = useChromeTarget) {
   if(typeof readyExpression!=='string'||!readyExpression||!cookieName)throw new Error('Explicit application browser probe required');
   const hostRules = [
     ...new Set([...mappedHosts, 'hero-hospital.icu'])
   ].map(mappedHost => `MAP ${mappedHost} ${gateway.ip}`).concat([
     'EXCLUDE localhost'
   ]).join(',');
-  return useChromeTarget({
+  return withTarget({
     chromePath,
     extraArguments: [`--host-resolver-rules=${hostRules}`],
     startupTimeoutMs: cdpTimeoutMs,
@@ -640,12 +640,22 @@ async function runChromeProbe({
     }
 
     const targetUrl = `https://${host}${route}`;
-    await client.send('Page.navigate', { url: targetUrl });
     const deadline = Date.now() + timeoutMs;
+    function remaining() {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw new Error(`Page navigation/readiness timed out after ${timeoutMs}ms`);
+      return ms;
+    }
+    const {errorText} = await client.send('Page.navigate', {url: targetUrl}, remaining());
+    if (errorText) {
+      const category = /^net::ERR_[A-Z0-9_]{1,64}(?=\s|$)/.exec(errorText)?.[0] || 'NETWORK_ERROR';
+      throw new Error(`Page.navigate failed: ${category}`);
+    }
     let state = null;
-    while (Date.now() < deadline) {
-      await delay(1000);
-      state = await evaluate(client, readyExpression);
+    while (true) {
+      await delay(Math.min(1000, remaining()));
+      state = await evaluate(client, readyExpression, Math.min(cdpTimeoutMs, remaining()));
+      remaining();
       if(typeof state?.ready!=='boolean'||typeof state?.failed!=='boolean')throw new Error('Invalid application browser readiness result');
       if(state.ready||state.failed)break;
       if (runtimeErrors.some(entry => !isIgnoredTelemetryEntry(entry)

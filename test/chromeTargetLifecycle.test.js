@@ -14,6 +14,54 @@ async function applicationVerifier(){
   return application;
 }
 
+async function navigationProbe(t, navigationMs, errorText) {
+  const {runChromeProbe} = await verifier();
+  t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  const calls = [];
+  const client = {
+    on() {},
+    async send(method, params, limit = 15000) {
+      calls.push([method, limit]);
+      if (method === 'Page.navigate') {
+        if (navigationMs > limit) throw new Error('CDP timeout');
+        t.mock.timers.tick(navigationMs);
+        return {errorText};
+      }
+      if (method === 'Runtime.evaluate') return {result: {value: {ready: true, failed: false}}};
+    }
+  };
+  const result = runChromeProbe({
+    gateway: {ip: '127.0.0.1'}, mappedHosts: ['example.invalid'], host: 'example.invalid',
+    route: '/test', cookieName: 'test', readyExpression: 'test', timeoutMs: 20000, cdpTimeoutMs: 15000
+  }, (_, action) => action(client));
+  return {calls, result};
+}
+
+test('slow navigation shares the page deadline with readiness and leaves other CDP limits short', async t => {
+  const {calls, result} = await navigationProbe(t, 16000);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1500);
+  assert.equal((await result).state.ready, true);
+  assert.deepEqual(calls.slice(-2), [['Page.navigate', 20000], ['Runtime.evaluate', 3000]]);
+  assert.ok(calls.slice(0, -2).every(([, limit]) => limit === 15000));
+});
+
+test('page budget expiring during the first poll prevents a late ready result', async t => {
+  const {calls, result} = await navigationProbe(t, 19500);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(500);
+  await assert.rejects(result, /timed out after 20000ms/);
+  assert.equal(calls.at(-1)[0], 'Page.navigate');
+});
+
+test('navigation network failure stops before readiness and reports only the error category', async t => {
+  const {calls, result} = await navigationProbe(t, 10, 'net::ERR_CONNECTION_RESET https://example.invalid/?token=secret');
+  await assert.rejects(result, {message: 'Page.navigate failed: net::ERR_CONNECTION_RESET'});
+  assert.equal(calls.at(-1)[0], 'Page.navigate');
+});
+
 async function fixture(t, overrides = {}) {
   const {useChromeTarget} = await verifier();
   const events = [];
