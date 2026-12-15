@@ -25,6 +25,7 @@
     const health=!d.sampledAt?'尚无已验证健康快照':fresh?(d.healthy?'健康快照':'健康快照未达标'):'旧快照，当前健康未确认';
     const state=d.freshness==='CURRENT'&&!fresh?'采样已过期':({CURRENT:'采样有效',STALE:'采样已过期',UNAVAILABLE:'本次采样失败',UNKNOWN:'尚未采样'}[d.freshness]||'尚未采样');
     const h=data.latestHistory,record=(data.supplemental?.records||[]).find(r=>r.historyId===h?.id);
+    const recovered=data.recovery?.state==='RECOVERED' && data.recovery.historyId===h?.id;
     const failureReason={STATUS_TARGET_INVALID:'采样目标配置不完整',STATUS_SSH_UNAVAILABLE:'SSH采样程序无法启动',STATUS_SAMPLE_LIMIT:'采样超时或输出超限',STATUS_REMOTE_FAILED:'远端只读采样命令失败',STATUS_JSON_INVALID:'采样输出格式错误',STATUS_SNAPSHOT_INVALID:'采样身份或数据校验失败',STATUS_SAMPLE_UNAVAILABLE:'采样暂不可用'}[d.failureCode]||'当前采样未取得有效结果';
     const busy=Boolean(data.activity?.busy),tone=fresh?(d.healthy?'tone-good':'tone-alert'):'tone-attention';
     return `<div class="activity-summary ${busy?'activity-busy':'activity-idle'}"><strong>${busy?'发布器有活动任务':'发布器空闲'}</strong><span>${busy?'下方流程用于显示活动任务或准备下一计划。':'无正在执行的流水线。下方流程用于准备下一份计划，未自动执行。'}</span></div>
@@ -39,12 +40,12 @@
           <p class="outcome-note">健康快照不等于整体验收通过。</p>
           <details class="outcome-details" data-status-detail="${escape('deployment:'+d.image)}"><summary>查看完整部署身份</summary>${identity('完整镜像',d.image)}</details>
         </article>
-        <article class="outcome-card history-outcome-card" aria-label="历史执行结果"><div class="outcome-card-head"><h3>历史执行结果</h3>${h?`<span class="status-chip ${h.status==='EXECUTED'?'tone-good':'tone-attention'}">${escape(({ERROR:'执行失败',EXECUTED:'执行完成',DRY_RUN:'仅演练',RECOVERY_REQUIRED:'待恢复'})[h.status]||'执行状态')} · ${escape(h.status)}</span>`:''}<span class="outcome-eyebrow">最近一条游戏执行历史</span></div>
+        <article class="outcome-card history-outcome-card" aria-label="历史执行结果"><div class="outcome-card-head"><h3>历史执行结果</h3>${h?`<span class="status-chip ${h.status==='EXECUTED'?'tone-good':'tone-attention'}">${escape(({ERROR:'执行失败',EXECUTED:'执行完成',DRY_RUN:'仅演练',RECOVERY_REQUIRED:recovered?'原始结果':'待恢复'})[h.status]||'执行状态')} · ${escape(h.status)}</span>`:''}<span class="outcome-eyebrow">最近一条游戏执行历史</span></div>
           ${h?`<div class="outcome-history-line"><span class="outcome-eyebrow">目标版本</span><strong class="outcome-version">${escape(h.appTag)}</strong></div>
           <p class="outcome-meta">执行记录时间 ${time(h.createdAt)}</p>
           ${h.firstFailure?`<div class="outcome-failure"><strong>失败步骤：${escape(h.firstFailure.title)}</strong>${h.firstFailure.errorCode?`<p>${escape(h.firstFailure.errorCode)}${h.firstFailure.path?`：${escape(h.firstFailure.path)}`:''}</p>`:''}<p>原始记录保留，详细输出见本次任务日志。</p></div>`:''}
           <details class="outcome-details history-identity" data-status-detail="${escape('history:'+h.id)}"><summary>查看原执行记录身份</summary>${identity('原记录',h.id)}</details>`:'<p class="outcome-meta">暂无游戏执行历史。</p>'}
-          ${record?supplemental(!fresh&&record.applicability==='MATCHED'?{...record,applicability:'UNKNOWN'}:record,now):'<p class="outcome-meta">尚无可关联的有效补验收证据。</p>'}
+          ${data.recovery?.state==='RECOVERED'?`<p class="outcome-meta"><strong>独立补验已恢复 · RECOVERED</strong>，新计划仍须匹配游戏资材。</p>${identity('已恢复基线',data.recovery.baseline)}`:record?supplemental(!fresh&&record.applicability==='MATCHED'?{...record,applicability:'UNKNOWN'}:record,now):'<p class="outcome-meta">尚无可关联的有效补验收证据。</p>'}
         </article>
       </div>
       ${data.supplemental?.invalidCount?'<p class="pending-approval outcome-invalid">有无法验证的补验收文件，未纳入结果。</p>':''}`;

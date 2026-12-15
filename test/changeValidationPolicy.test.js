@@ -101,7 +101,7 @@ test('retirement preserves the game transaction and publisher interruption check
 });
 
 test('recovery verifier owns signed ingress, runner, observer and joint inputs exactly once',()=>{
- const files=['src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs','test/gameRecovery.test.js','test/fixtures/recovery.json'];
+ const files=['src/standaloneReview.js','src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs','test/gameRecovery.test.js','test/fixtures/recovery.json'];
  const checks=planChanges('publisher',[...files,...files]).checks;
  assert.deepEqual(checks.map(c=>c.key),['publisher-recovery']);
  for(const file of files)assert.equal(checks[0].inputs.filter(f=>f===file).length,1);

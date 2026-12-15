@@ -151,3 +151,14 @@ test('history projection exposes exact failed step and safe mapped error while r
  assert.match(markup,/<h3>历史执行结果<\/h3><span class="status-chip [^"]+">执行失败 · ERROR<\/span>/);
  assert.equal(historyView(null),null);
 });
+
+test('standalone status distinguishes the original failure from the accepted baseline',()=>{
+ const latestHistory={id:'held',status:'RECOVERY_REQUIRED'};
+ const recovery={state:'RECOVERED',historyId:'held',baseline:'b'.repeat(40)};
+ const html=view.markup({latestHistory,recovery});
+ assert.match(html,/原始结果 · RECOVERY_REQUIRED/);
+ assert.match(html,/独立补验已恢复/);
+ assert(html.includes(recovery.baseline));
+ assert(!html.includes('待恢复'));
+ assert.match(view.markup({latestHistory}),/待恢复/);
+});

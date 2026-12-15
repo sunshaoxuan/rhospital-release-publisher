@@ -174,6 +174,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/release-status' && req.method === 'GET') {
       const result=await readOutcomeStatus(readReleaseHistory(projectRoot,100),publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress))));
       const activity=publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress)));
+      try {
+        result.recovery=recovery.standaloneStatus(readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER));
+      } catch { result.recovery=null; }
       result.activity={busy:Boolean(activity.busy),jobId:activity.job?.id||null};
       return sendJson(res,200,result);
     }
@@ -217,7 +220,7 @@ const server = http.createServer(async (req, res) => {
       try{
         if(op==='diff')return sendJson(res,200,recoveryDiff(projectRoot));
         if(op==='status'){
-          const h=recovery.pending(readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER));
+          const h=recovery.standalone.uniquePending(readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER));
           return sendJson(res,200,{...recovery.state(h),progress:recoveryProgress});
         }
         const lease=acquireOperationLock(publisherOperationLock,'job');

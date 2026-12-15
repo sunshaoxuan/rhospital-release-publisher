@@ -211,7 +211,12 @@ function recoveryDiff(root){
     paths:runGit(root,['diff','--name-only','--no-renames','-z',h.releaseCommit+'..'+candidate]).split('\0').filter(Boolean)};
 }
 function checkedBaseline(history,policy){
-  const h=recovery.pending(history);
+  const h=recovery.standalone.uniquePending(history);
+  const review=recovery.standalone.read(h);
+  if(review){
+    recovery.standalone.eligible(review,h,policy);
+    return h;
+  }
   if(h&&history.filter(e=>e.id===h.id).length===1){
     try{recovery.eligible(h,policy);return h;}catch{} // preserve original blocking error
   }
@@ -227,7 +232,7 @@ function createPlan(projectRoot, request, env = process.env, phase='preview') {
   gameExecution.assertAdmission(execution, changeAnalysis);
   const pinned = {...request, gitBranch: changeAnalysis.gitBranch, gitCommit: changeAnalysis.targetCommit, changeAnalysis};
   const plan=withApplicationPolicy(projectRoot, pinned, () => createBoundPlan(projectRoot, pinned, env, execution));
-  const h=recovery.pending(readReleaseHistoryAll(projectRoot,env));
+  const h=recovery.standalone.uniquePending(readReleaseHistoryAll(projectRoot,env));
   if(h)plan.recoveryTicket=recovery.admit(projectRoot,h,plan,request.recoveryTicket,phase);
   return plan;
 }
@@ -1907,6 +1912,8 @@ function deleteReleaseHistoryEntry(projectRoot, id, env = process.env) {
   const filePath = historyFile(env);
   const entries = readReleaseHistoryAll(projectRoot, env).filter(item => item.id !== 'history-read-error');
   if(entries.some(e=>e.id===id&&recovery.pending([e])))throw Error('原始事故不可删除');
+  const head=entries.find(e=>e.releaseTarget==='game'&&e.dryRun!==true&&e.status==='EXECUTED'&&e.includeStackDeploy);
+  if(head?.id===id&&entries.some(e=>recovery.pending([e])))throw Error('不可删除事故后的生产基线');
   const nextEntries = entries.filter(item => item.id !== id);
   fs.writeFileSync(filePath, `${JSON.stringify(nextEntries, null, 2)}\n`, 'utf8');
   clearReleaseChangeAnalysisCache();
