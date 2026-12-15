@@ -2019,9 +2019,10 @@ test('resolves IDEA Docker Server details directly', () => {
   assert.equal(result.dockerHost, 'ssh://root@92.113.124.185:22');
 });
 
-test('execute dry run marks every pipeline step checked without mutating files or history', async () => {
+test('execute dry run previews steps without executing commands or claiming completion', async () => {
   const root = tempProject(sampleXml);
   const historyPath = path.join(root, 'history.json');
+  const runCommand = testCommandRunner();
   const result = await executePlan(root, {
     appTag: '2026070702',
     dryRun: true,
@@ -2031,10 +2032,12 @@ test('execute dry run marks every pipeline step checked without mutating files o
     RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE: 'true',
     RELEASE_PUBLISHER_DISABLE_IDEA_DOCKER_RESOLVE: 'true',
     RELEASE_PUBLISHER_HISTORY_FILE: historyPath
-  });
+  }, {runCommand});
 
   assert.equal(result.status, 'DRY_RUN');
-  assert.ok(result.completedStepKeys.length >= 1);
+  assert.deepEqual(runCommand.commands, []);
+  assert.deepEqual(result.completedStepKeys, []);
+  assert.ok(result.plan.steps.some(step => step.productionAction));
   assert.ok(result.plan.steps.every(step => step.recoveryOnly
     ? step.status === 'pending'
     : step.status === 'dry-run-checked'));
@@ -2082,6 +2085,8 @@ test('remote rehearsal dry run runs only the isolated rehearsal command', async 
 
   assert.equal(result.status, 'DRY_RUN');
   assert.equal(result.plan.remoteRehearsal, true);
+  assert.equal(runCommand.commands.length, 1);
+  assert.deepEqual(result.completedStepKeys, ['rehearse-game-static-assets']);
   const rehearsalStep = result.plan.steps.find(step => step.key === 'rehearse-game-static-assets');
   assert.equal(rehearsalStep.status, 'done');
   assert.equal(rehearsalStep.actionType, 'rehearsal');

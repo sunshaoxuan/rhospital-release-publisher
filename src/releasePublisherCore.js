@@ -1649,7 +1649,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
     const dryRunStepKeys = plan.steps
       .filter(step => !step.rehearsal && !step.recoveryOnly)
       .map(step => step.key);
-    completedStepKeys.push(...dryRunStepKeys);
+    // Preview status belongs to the plan. Only a successful rehearsal actually ran.
     const dryRunStepLogs = {};
     for (const step of plan.steps) {
       dryRunStepLogs[step.key] = step.key === 'validate-release-input'

@@ -1,5 +1,7 @@
 # 发版插件标准 v1
 
+执行结果约定：`DRY_RUN` 中的 `dry-run-checked` 仅标识预览范围，不计入 `completedStepKeys`。普通预览返回空清单，显式授权且成功执行的隔离演练只返回该演练步骤的键。插件不得用预览结果代替门禁回执。
+
 协议标识：`release-plugin/v1`。本文件是游戏及论坛发版方的现行插件标准，日常操作遵循[发版插件操作手册](../release-plugin-handbook.md)。[JSON Schema](release-plugin-v1.schema.json)和[最小结构示例](release-plugin-v1.example.json)供结构核对。运行时由闭合的 v1 解释器执行语义准入，Schema 未由发布器动态加载，结构可描述的内容不代表执行能力已经授予。
 
 ## 1. 职责与交付
