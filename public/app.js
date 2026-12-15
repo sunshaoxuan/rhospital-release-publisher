@@ -178,10 +178,22 @@
     field.textContent = value;
   }
 
-  function renderPlanLoading() {
+  function renderPendingImage(config) {
+    const tag = appTag.value.trim();
+    if (!config?.imageName || config.releaseTarget !== releaseTarget.value ||
+        !/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(tag)) return false;
+    const value = `${config.imageName}:${tag}（待核验）`;
+    setStaticValue(fields.targetImageFlow, value);
+    setStaticValue(fields.targetImage, value);
+    return true;
+  }
+
+  function renderPlanLoading(config = latestConfig) {
     pipeline.replaceChildren();
-    setLoadingValue(fields.targetImageFlow, '正在计算');
-    setLoadingValue(fields.targetImage, '正在计算');
+    if (!renderPendingImage(config)) {
+      setLoadingValue(fields.targetImageFlow, '正在计算');
+      setLoadingValue(fields.targetImage, '正在计算');
+    }
     pipeline.setAttribute('aria-busy', 'true');
   }
 
@@ -876,8 +888,9 @@
     void loadReleaseStatus();
     const requestId = ++configLoadRequestId;
     invalidatePlanRequest();
+    currentPlan = null;
     setStatus('读取配置中', '');
-    renderPlanLoading();
+    renderPlanLoading(resetTargetValues ? null : latestConfig);
     renderProductionImage({});
     forumImageMode.disabled = true;
     try {
@@ -888,7 +901,8 @@
       const config = await requestJson(`/api/config?releaseTarget=${encodeURIComponent(releaseTarget.value)}`);
       if (requestId !== configLoadRequestId) return;
       renderConfig(config);
-      setStatus('流程已生成，正在读取分支和历史', '');
+      renderPendingImage(config);
+      setStatus('正在读取分支和历史', '');
       const results = await Promise.allSettled([
         loadBranches(),
         activeView==='history'?loadHistory():Promise.resolve()
@@ -903,9 +917,9 @@
       if (targetSwitched) {
         return;
       }
-      await plan();
+      await loadRemoteTag(config, requestId);
       if (requestId !== configLoadRequestId) return;
-      await loadRemoteTag(config);
+      await plan();
       if (requestId !== configLoadRequestId) return;
       setStatus('配置已读取', 'success');
     } finally {
@@ -939,10 +953,11 @@
     }
   }
 
-  async function loadRemoteTag(config) {
+  async function loadRemoteTag(config, requestId) {
     try {
-      return await loadRemoteTagValue(config);
+      return await loadRemoteTagValue(config, requestId);
     } catch (error) {
+      if (requestId !== configLoadRequestId) return;
       latestConfig = {
         ...(latestConfig || config),
         remoteOnlineResolved: false,
@@ -969,11 +984,12 @@
     renderProductionImage(latestConfig);
   }
 
-  async function loadRemoteTagValue(config) {
+  async function loadRemoteTagValue(config, requestId) {
     const params = new URLSearchParams({
       releaseTarget: releaseTarget.value
     });
     const remote = await requestJson(`/api/remote-tag?${params.toString()}`);
+    if (requestId !== configLoadRequestId) return;
     latestConfig = {
       ...(latestConfig || config),
       remoteOnlineResolved: remote.resolved,
@@ -998,7 +1014,7 @@
         remoteOnlineTag: remote.appTag,
         remoteOnlineImage: remote.imageTag
       };
-      await plan();
+      renderPendingImage(latestConfig);
       setStatus(reuseForumImage
         ? `将复用生产已有镜像 ${remote.imageTag}`
         : `已按远程上线 TAG 建议 ${targetTag}`, 'success');
@@ -1337,8 +1353,12 @@
       forumImageMode: forumImageMode.value,
       forumImageModeLabel: forumImageMode.value === 'reuse' ? '复用生产已有镜像' : '构建并上传新镜像'
     });
-    plan()
-      .then(() => loadRemoteTag(latestConfig || {}))
+    const requestId = ++configLoadRequestId;
+    invalidatePlanRequest();
+    currentPlan = null;
+    renderPlanLoading(latestConfig);
+    loadRemoteTag(latestConfig || {}, requestId)
+      .then(() => requestId === configLoadRequestId && plan())
       .catch(error => setStatus(`论坛镜像处理切换失败: ${error.message}`, 'error'));
   });
   appTag.addEventListener('change', () => {
