@@ -50,6 +50,9 @@ const {
   removeReleaseWorktree
 } = require('./src/releaseWorktree');
 
+const recovery=require('./src/gameRecovery');
+const {recoveryContext,recoveryDiff}=require('./src/releasePublisherCore');
+let recoveryProgress='';
 const projectRoot = defaultProjectRoot();
 const publisherRepositoryRoot = __dirname;
 const readOutcomeStatus=createOutcomeReader(publisherRepositoryRoot);
@@ -169,8 +172,8 @@ const server = http.createServer(async (req, res) => {
       }));
     }
     if (pathname === '/api/release-status' && req.method === 'GET') {
-      const result=await readOutcomeStatus(readReleaseHistory(projectRoot,100),publisherActivity(jobs.values(),jobControllers.size));
-      const activity=publisherActivity(jobs.values(),jobControllers.size);
+      const result=await readOutcomeStatus(readReleaseHistory(projectRoot,100),publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress))));
+      const activity=publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress)));
       result.activity={busy:Boolean(activity.busy),jobId:activity.job?.id||null};
       return sendJson(res,200,result);
     }
@@ -206,6 +209,27 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/git/refresh' && req.method === 'POST') {
       return sendJson(res, 200, refreshGitRefs(projectRoot, process.env));
     }
+    if(pathname==='/api/recovery'&&req.method==='POST'){
+      const {op,subject}=await readBody(req);
+      if(!['diff','status','inspect','preview','review','decide'].includes(op)||req.headers['x-recovery']!=='v1'
+         ||req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)return sendJson(res,403,{message:'恢复请求无效'});
+      assertPublisherActionReady();
+      try{
+        if(op==='diff')return sendJson(res,200,recoveryDiff(projectRoot));
+        if(op==='status'){
+          const h=recovery.pending(readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER));
+          return sendJson(res,200,{...recovery.state(h),progress:recoveryProgress});
+        }
+        const lease=acquireOperationLock(publisherOperationLock,'job');
+        try{
+          recoveryProgress='核对现场与签章';
+          const refresh=()=>recoveryContext(projectRoot);
+          const {h,candidate}=refresh();
+          const result=await recovery.action(projectRoot,h,candidate,op,subject,value=>{recoveryProgress=value;},refresh);
+          return sendJson(res,200,result);
+        }finally{recoveryProgress='';lease.release();}
+      }catch(error){return sendJson(res,409,{message:recovery.safe(error)});}
+    }
     if (pathname === '/api/changes' && req.method === 'POST') {
       const body = await readBody(req);
       assertPublisherActionReady();
@@ -232,7 +256,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 202,view==='summary'?projectJob(job,{revision:++consoleViewRevision}):job);
     }
     if (pathname === '/api/jobs/active' && req.method === 'GET') {
-      const activity=publisherActivity(jobs.values(),jobControllers.size);
+      const activity=publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress)));
       if(requestUrl.searchParams.get('view')==='summary'&&activity.job)activity.job=projectJob(activity.job,{revision:++consoleViewRevision});
       return sendJson(res,200,activity);
     }
@@ -308,7 +332,7 @@ function currentPublisherVersionStatus() {
 }
 
 function hasActivePublisherJobs() {
-  return jobControllers.size > 0 || [...jobs.values()].some(job => isActiveJobStatus(job.status));
+  return Boolean(recoveryProgress) || jobControllers.size > 0 || [...jobs.values()].some(job => isActiveJobStatus(job.status));
 }
 
 function assertPublisherActionReady() {

@@ -39,6 +39,17 @@ t=Transaction(root,backup,'hospital_stack_hospital-backend','12345678-1234-1234-
 def reject(fn,expected):
     try:fn();raise AssertionError('expected rejection '+expected)
     except Rejected as error:assert str(error)==expected,str(error)
+# Exercise the actual rejection before modelling the remote owner in this fixture.
+if os.name=='posix' and os.geteuid()!=0:
+    reject(lambda:secure_file(candidate_file),'unsafe_file_owner_or_mode')
+    real_lstat=Path.lstat
+    def fixture_lstat(file):
+        info=real_lstat(file)
+        if work not in file.parents or info.st_uid!=os.geteuid():return info
+        values=list(info)
+        values[stat.ST_UID]=0
+        return os.stat_result(values)
+    patch.object(Path,'lstat',fixture_lstat).start()
 `;
 test('Compose-only compensation restores exact original, preserves env and reentry is idempotent',()=>run(fixture+String.raw`
 try:

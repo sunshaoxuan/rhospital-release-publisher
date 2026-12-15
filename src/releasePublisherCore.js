@@ -198,7 +198,26 @@ function pluginPrefixReport(output,target,plan) {
   for(const item of plan.config.releaseImpactAssessment?.requiredChecks||[])if(pluginIds.has(item.stepKey)&&!report.selectedKeys.includes(item.stepKey))throw new Error('Required plugin unit was not selected: '+item.stepKey);
   return report;
 }
-function createPlan(projectRoot, request, env = process.env) {
+const recovery=require('./gameRecovery');
+function recoveryContext(root,env=process.env){
+  const history=readReleaseHistoryAll(root,env),h=recovery.pending(history);
+  if(!h||history.filter(e=>e.id===h.id).length!==1)throw Error('无法定位唯一事故');
+  return {h,candidate:remoteMaster(root)};
+}
+function recoveryDiff(root){
+  const {h,candidate}=recoveryContext(root);
+  if(!/^[a-f0-9]{40}$/.test(h.releaseCommit))throw Error('事故提交不完整');
+  return {executable:false,incident:h.releaseCommit,candidate,
+    paths:runGit(root,['diff','--name-only','--no-renames','-z',h.releaseCommit+'..'+candidate]).split('\0').filter(Boolean)};
+}
+function checkedBaseline(history,policy){
+  const h=recovery.pending(history);
+  if(h&&history.filter(e=>e.id===h.id).length===1){
+    try{recovery.eligible(h,policy);return h;}catch{} // preserve original blocking error
+  }
+  return gameExecution.baseline(history,policy);
+}
+function createPlan(projectRoot, request, env = process.env, phase='preview') {
   if((request.releaseTarget||'game')==='forum') return createBoundPlan(projectRoot,request,env);
   if (request.dryRun === false && !/^[0-9a-f]{40}$/.test(request.gitCommit))
     throw Error('正式执行请指定预览中的完整 master 提交');
@@ -207,7 +226,10 @@ function createPlan(projectRoot, request, env = process.env) {
   const execution = changeAnalysis.gameExecution;
   gameExecution.assertAdmission(execution, changeAnalysis);
   const pinned = {...request, gitBranch: changeAnalysis.gitBranch, gitCommit: changeAnalysis.targetCommit, changeAnalysis};
-  return withApplicationPolicy(projectRoot, pinned, () => createBoundPlan(projectRoot, pinned, env, execution));
+  const plan=withApplicationPolicy(projectRoot, pinned, () => createBoundPlan(projectRoot, pinned, env, execution));
+  const h=recovery.pending(readReleaseHistoryAll(projectRoot,env));
+  if(h)plan.recoveryTicket=recovery.admit(projectRoot,h,plan,request.recoveryTicket,phase);
+  return plan;
 }
 function createBoundPlan(projectRoot, request, env = process.env, execution) {
   if(request.boundary!==undefined&&request.boundary!=='before-production')throw new Error('Unsupported execution boundary');
@@ -1553,6 +1575,7 @@ function updateHistoryDiagnostics(projectRoot, id, diagnostics, env = process.en
   const entries = readReleaseHistoryAll(projectRoot, env);
   const entry = entries.find(item => item.id === id);
   if (!entry) return false;
+  if(recovery.pending([entry]))return false;
   entry.diagnostics = diagnostics;
   fs.writeFileSync(historyFile(env), `${JSON.stringify(entries, null, 2)}\n`, 'utf8');
   return true;
@@ -1571,7 +1594,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const signal = options.signal;
   const runCommand = typeof options.runCommand === 'function' ? options.runCommand : runPowerShell;
-  const plan = createPlan(projectRoot, request, env);
+  const plan = createPlan(projectRoot, request, env,'request');
   let runtimePlan = plan;
   const logs = [];
   const completedStepKeys = [];
@@ -1696,7 +1719,9 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
         if (execution && step.productionAction && !writeStarted) {
           if (runGit(projectRoot, ['rev-parse','HEAD']).trim() !== execution.commit
               || remoteMaster(projectRoot) !== execution.commit) throw Error('写入前 master 或执行目录已变化，请重新预览');
-          const baseline = gameExecution.baseline(readReleaseHistoryAll(projectRoot,env), execution);
+          const baseline = checkedBaseline(readReleaseHistoryAll(projectRoot,env), execution);
+          if(baseline?.status==='RECOVERY_REQUIRED')recovery.admit(projectRoot,baseline,plan,plan.recoveryTicket,'write');
+          else if(plan.recoveryTicket)throw Error('恢复基线已变化');
           if (!baseline) throw Error('写入前生产基线证据不可用');
           writeStarted = true;
           recoveryBoundaryEntered = true;
@@ -1855,8 +1880,10 @@ function readReleaseHistoryAll(projectRoot, env = process.env) {
 
 function appendReleaseHistory(projectRoot, entry, env = process.env, limit = 100) {
   const filePath = historyFile(env);
-  const entries = readReleaseHistory(projectRoot, limit, env).filter(item => item.id !== 'history-read-error');
-  const nextEntries = [entry].concat(entries).slice(0, limit);
+  const entries=readReleaseHistoryAll(projectRoot,env);
+  if(entries.some(e=>e.id==='history-read-error'))throw Error('历史不可读，禁止覆盖');
+  const head=entries.find(e=>e.releaseTarget==='game'&&e.dryRun===false&&e.status==='EXECUTED'&&e.includeStackDeploy);
+  const nextEntries=[entry,...entries].filter((e,i)=>i<limit||recovery.pending([e])||e===head&&entries.some(r=>recovery.pending([r])));
   fs.writeFileSync(filePath, `${JSON.stringify(nextEntries, null, 2)}\n`, 'utf8');
   clearReleaseChangeAnalysisCache();
   return nextEntries;
@@ -1879,6 +1906,7 @@ function readReleaseHistoryPage(projectRoot, request = {}, env = process.env) {
 function deleteReleaseHistoryEntry(projectRoot, id, env = process.env) {
   const filePath = historyFile(env);
   const entries = readReleaseHistoryAll(projectRoot, env).filter(item => item.id !== 'history-read-error');
+  if(entries.some(e=>e.id===id&&recovery.pending([e])))throw Error('原始事故不可删除');
   const nextEntries = entries.filter(item => item.id !== id);
   fs.writeFileSync(filePath, `${JSON.stringify(nextEntries, null, 2)}\n`, 'utf8');
   clearReleaseChangeAnalysisCache();
@@ -1887,6 +1915,7 @@ function deleteReleaseHistoryEntry(projectRoot, id, env = process.env) {
 
 function clearReleaseHistory(projectRoot, env = process.env) {
   const filePath = historyFile(env);
+  if(readReleaseHistoryAll(projectRoot,env).some(e=>recovery.pending([e])))throw Error('原始事故不可清空');
   fs.writeFileSync(filePath, '[]\n', 'utf8');
   clearReleaseChangeAnalysisCache();
   return {deleted: true, total: 0};
@@ -2284,7 +2313,7 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
       targets[target] = {target, changed:false, changedPaths:[], ignoredPaths:[], note:'未请求此目标'};
       continue;
     }
-    const baseline = target === 'game' ? gameExecution.baseline(history, policy)
+    const baseline = target === 'game' ? checkedBaseline(history, policy)
       : history.find(entry => isSuccessfulTargetRelease(entry, target));
     const baselineCommit = baseline && GIT_COMMIT_PATTERN.test(String(baseline.releaseCommit || ''))
       ? String(baseline.releaseCommit)
@@ -4540,7 +4569,7 @@ module.exports = {
   dockerCommand,
   dockerEngineReadinessCommand,
   readRemoteComposeImageTag,
-  analyzeReleaseChanges,
+  recoveryContext,recoveryDiff,analyzeReleaseChanges,
   assertReleaseTargetChanged,
   listGitBranches,
   listGitCommits,

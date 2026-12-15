@@ -96,14 +96,18 @@ const APPLICATION_POLICY_INPUTS=["src/applicationReleasePolicy.js","src/applicat
 CONSOLE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 SOURCE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 PUBLISHER_GATE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
+const reviewFiles=['src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs'];
+for(const inputs of [CONSOLE_INPUTS,SOURCE_INPUTS,PUBLISHER_GATE_INPUTS]){
+ for(const file of [...reviewFiles,'src/publisherOperationLock.js','src/publisherVersion.js'])if(!inputs.includes(file))inputs.push(file);
+}
 const RECOVERY_INPUTS=[...new Set([...SOURCE_INPUTS.filter(file=>!['test/fullGateScope.test.js','scripts/validate-plugin-candidate.mjs'].includes(file)),
- 'scripts/game-service-recovery.mjs','scripts/game-service-recovery.py','test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/fixtures/codegraph/guild-classes.json','src/gameSupplementalVerification.js','scripts/verify-game-supplemental.cjs','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js'])];
+ 'scripts/game-service-recovery.mjs','scripts/game-service-recovery.py','test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/fixtures/codegraph/guild-classes.json','src/gameSupplementalVerification.js','scripts/verify-game-supplemental.cjs','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js','test/fixtures/recovery.json'])];
 const groups=[
  {key:'publisher-policy',tests:['test/changeValidationPolicy.test.js'],inputs:[...POLICY_FILES,'test/changeValidationPolicy.test.js']},
  {key:'publisher-runner',tests:['test/changeValidationRunner.test.js'],inputs:[...POLICY_FILES,...pluginInputs,'src/releasePluginDocuments.js','.gitattributes','test/changeValidationRunner.test.js']},
  {key:'publisher-console',tests:['test/releaseConsole.test.js','test/releaseJobStore.test.js'],inputs:CONSOLE_INPUTS},
  {key:'publisher-outcome',tests:['test/releaseOutcomeStatus.test.js'],inputs:['src/releaseOutcomeStatus.js','public/release-status.js','scripts/read-game-runtime-status.py','test/releaseOutcomeStatus.test.js']},
- {key:'publisher-recovery',tests:['test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/gameSupplementalVerification.test.js','test/fatalRollbackEvaluator.test.js'],inputs:RECOVERY_INPUTS},
+ {key:'publisher-recovery',tests:['test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/gameSupplementalVerification.test.js','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js'],inputs:RECOVERY_INPUTS},
  {key:'publisher-version',tests:['test/publisherVersionScope.test.js'],inputs:['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js']},
  {key:'publisher-plugin',tests:['test/releaseWorktree.test.js'],inputs:pluginInputs},
  {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','docs/design/game-execution.example.json']},
@@ -137,6 +141,7 @@ function planChanges(repository,changedPaths){
   else if(['src/releasePublisherCore.js','src/gameExecution.js','src/releasePlanSources.js',...APPLICATION_POLICY_INPUTS].includes(file)||file==='src/codegraphPrerequisites.py')keys=['publisher-plan','publisher-source','publisher-console','publisher-recovery'];
   else if(['scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js'].includes(file))keys=['publisher-plan'];
   else if(["scripts/verify-game-static-delivery.mjs","scripts/verify-relations-release.mjs","scripts/verify-emergency-guard-release.mjs","test/gameStaticDeliveryVerifier.test.js","test/relationsReleaseVerifier.test.js","test/emergencyGuardRelease.test.js"].includes(file)||file==='test/chromeTargetLifecycle.test.js')keys=['publisher-plan'];
+  else if([...reviewFiles,'test/gameRecovery.test.js','test/fixtures/recovery.json'].includes(file))keys=['publisher-recovery'];
   else if(['src/gameSupplementalVerification.js','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js'].includes(file))keys=['publisher-recovery'];
   else if(['test/gameDeploymentTransaction.test.js'].includes(file))keys=['publisher-recovery'];
   else if(['src/gameDeploymentTransaction.js','scripts/game-deployment-transaction.py'].includes(file))keys=['publisher-console','publisher-recovery','publisher-plan','publisher-source'];

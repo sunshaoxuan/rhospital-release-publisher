@@ -99,3 +99,12 @@ test('retirement preserves the game transaction and publisher interruption check
  assert.deepEqual(keys(['test/releaseJobStore.test.js']),['publisher-console']);
  assert.deepEqual(keys(['scripts/game-deployment-transaction.py']),['publisher-console','publisher-recovery','publisher-plan','publisher-source']);
 });
+
+test('recovery verifier owns signed ingress, runner, observer and joint inputs exactly once',()=>{
+ const files=['src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs','test/gameRecovery.test.js','test/fixtures/recovery.json'];
+ const checks=planChanges('publisher',[...files,...files]).checks;
+ assert.deepEqual(checks.map(c=>c.key),['publisher-recovery']);
+ for(const file of files)assert.equal(checks[0].inputs.filter(f=>f===file).length,1);
+ assert.equal(checks[0].tests.filter(f=>f==='test/gameRecovery.test.js').length,1);
+ assert.throws(()=>keys(['scripts/unknown-review.cjs']),/UNMAPPED/);
+});

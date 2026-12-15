@@ -1409,6 +1409,7 @@
     const request = payload();
     if (!checkExecutionPreview(request) || !currentPlan?.previewId || previewInputs !== JSON.stringify(request)) return;
     // Freeze the preview identity before invalidating it. Never resolve latest at submission.
+    if (currentPlan.recoveryTicket) request.recoveryTicket = currentPlan.recoveryTicket;
     if (formalGame(request)) request.gitCommit = currentPlan.gitCommit;
     executionSubmitting = true;
     const executeBtn = document.getElementById('execute-btn');
@@ -1632,6 +1633,40 @@
   stepPrev.addEventListener('click',()=>{const list=visiblePlanSteps(),index=list.findIndex(step=>step.key===selectedStepKey);if(index>0)selectStep(list[index-1].key);});
   stepNext.addEventListener('click',()=>{const list=visiblePlanSteps(),index=list.findIndex(step=>step.key===selectedStepKey);if(index>=0&&index<list.length-1)selectStep(list[index+1].key);});
   aggregateLogs.addEventListener('toggle',()=>{if(aggregateLogs.open&&activeView==='details'){if(displayedJobId)void loadSelectedDetail();else renderLogs(['预览尚无执行日志。']);}});
+  const operations=document.getElementById('review-operations');
+  let reviewSubject='',reviewBusy=false;
+  const recoveryRequest=(op,subject)=>requestJson('/api/recovery',{method:'POST',
+    headers:{'Content-Type':'application/json','X-Recovery':'v1'},body:JSON.stringify({op,subject})});
+  operations.addEventListener('click',async event=>{
+    const op=event.target.dataset.review;
+    if(!op||reviewBusy||releaseTarget.value!=='game')return;
+    const note=document.getElementById('review-progress'),output=document.getElementById('review-output');
+    const subject=reviewSubject;
+    if(['review','decide'].includes(op)&&!confirm(event.target.textContent+'？请核对签署对象 '+subject))return;
+    reviewBusy=true;
+    operations.inert=true;
+    note.textContent='正在核对…';
+    let poll;
+    if(op==='review')poll=setInterval(async()=>{
+      try{const result=await recoveryRequest('status');
+        if(reviewBusy&&result.progress)note.textContent=result.progress;}catch{}
+    },2000);
+    try{
+      const result=await recoveryRequest(op,subject);
+      output.textContent=JSON.stringify(result,null,2);
+      output.parentElement.open=true;
+      reviewSubject=result.subject||'';
+      operations.querySelector('[data-review=review]').disabled=result.state!=='RECOVERY_READY';
+      operations.querySelector('[data-review=decide]').disabled=result.state!=='RECOVERY_VERIFIED';
+      note.textContent=op==='diff'?'事故提交至当前 master · 不可执行':
+        [result.state,result.progress,result.record?.payload.reason,reviewSubject].filter(Boolean).join(' · ');
+      if(result.state==='RECOVERED'){
+        note.textContent+=' · 待游戏提交匹配回执后刷新页面生成新计划';
+        recoveryBlocked=false;
+      }
+    }catch(error){note.textContent=error.message;}
+    finally{clearInterval(poll);reviewBusy=false;operations.inert=false;}
+  });
   document.getElementById('review-refresh').addEventListener('click', () => {
     if (recoveryPanel.hidden) return;
     void loadReleaseStatus();

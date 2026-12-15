@@ -475,7 +475,7 @@ test('creates dry run command plan without production execution enabled', () => 
     && step.timeoutSeconds === 2100
     && step.command.includes('verify-game-static-delivery.mjs')
     && step.command.includes('--app-tag 2026070702')
-    && step.command.includes("--auth-token-file 'C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt'")
+    && step.command.includes("--auth-token-file '" + path.resolve('C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt') + "'")
     && step.validation.includes('X-Cache')
     && step.validation.includes('Steam ES 模块')
     && step.summary.includes('隔离复测一次')));
@@ -484,7 +484,7 @@ test('creates dry run command plan without production execution enabled', () => 
     && step.timeoutSeconds === 900
     && step.command.includes('verify-relations-release.mjs')
     && step.command.includes('--app-tag 2026070702')
-    && step.command.includes("--auth-token-file 'C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt'")
+    && step.command.includes("--auth-token-file '" + path.resolve('C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt') + "'")
     && step.validation.includes('/relations')
     && step.validation.includes('关系图接口不含邮箱')
     && step.validation.includes('邮箱、医院名和院长名')
@@ -500,7 +500,7 @@ test('creates dry run command plan without production execution enabled', () => 
   assert.ok(plan.steps.some(step => step.key === 'validate-game-static-delivery-prerequisites'
     && step.command.includes('verify-game-static-delivery.mjs')
     && step.command.includes('--app-tag 2026070702')
-    && step.command.includes("--auth-token-file 'C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt'")
+    && step.command.includes("--auth-token-file '" + path.resolve('C:\\ProgramData\\RHospital\\secrets\\game-smoke-token.txt') + "'")
     && step.command.includes('--check-prerequisites')
     && step.command.includes('--mode route-check')
     && step.command.includes('game-static-assets.mjs')
@@ -2904,9 +2904,20 @@ test('execute can be cancelled before running commands', async () => {
 
 
 
-test('PowerShell runner accepts scripts beyond the Windows command-line limit through stdin', {
-  skip: process.platform !== 'win32'
-}, async () => {
+function isolatedShellTools(){
+  const isolation=createAcceptanceIsolation(path.join(__dirname,'..'));
+  if(process.platform!=='win32'){
+    // Exercise the same isolated shim and PowerShell syntax verifier on POSIX.
+    isolation.env.QA_NODE=process.execPath;
+    isolation.env.QA_SHIM=path.join(isolation.root,'tool-shim.cjs');
+    isolation.env.QA_SSH=path.join(isolation.bin,'ssh.ps1');
+    fs.writeFileSync(path.join(isolation.bin,'npm'),'#!/bin/sh\nexec "$QA_NODE" "$QA_SHIM" npm\n',{mode:0o700});
+    fs.writeFileSync(path.join(isolation.bin,'ssh'),"#!/bin/sh\nexec powershell -NoProfile -NonInteractive -Command '[Console]::In.ReadToEnd() | & $env:QA_SSH'\n",{mode:0o700});
+  }
+  return isolation;
+}
+
+test('PowerShell runner accepts scripts beyond the Windows command-line limit through stdin', async () => {
   const payload = 'x'.repeat(50000);
   const command = `# ${payload}\nWrite-Output ${payload.length}`;
   const output = await runPowerShell(process.cwd(), command, {
@@ -2919,10 +2930,8 @@ test('PowerShell runner accepts scripts beyond the Windows command-line limit th
   }, null, null, null, 30), /expected/);
 });
 
-test('SSH runner streams oversized remote scripts through stdin instead of argv', {
-  skip: process.platform !== 'win32'
-}, async () => {
-  const isolation = createAcceptanceIsolation(path.join(__dirname, '..'));
+test('SSH runner streams oversized remote scripts through stdin instead of argv', async () => {
+  const isolation = isolatedShellTools();
   try {
     const encoded = Buffer.from(`set -e\n# ${'x'.repeat(50000)}\necho PASS\n`, 'utf8').toString('base64');
     const command = remoteSshCommand({target: 'fake@example', port: '22'},
@@ -2939,7 +2948,7 @@ test('SSH runner streams oversized remote scripts through stdin instead of argv'
 });
 
 test('full-flow acceptance isolates npm checks from the current application checkout', async () => {
-  const isolation = createAcceptanceIsolation(path.join(__dirname, '..'));
+  const isolation = isolatedShellTools();
   try {
     const output = await runPowerShell(process.cwd(), 'npm run unavailable-in-this-checkout',
       isolation.env, null, null, null, 30);
