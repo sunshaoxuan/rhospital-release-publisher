@@ -2,6 +2,7 @@
   "version": 2,
   "target": "game",
   "gateway": "game-static",
+  "gatewayProbePath": "/sw.js",
   "scope": {
     "paths": ["Dockerfile", "docker-compose.yml", "entrypoint.sh", "pom.xml"],
     "prefixes": ["newrelic/", "src/main/", "scripts/migration/"]

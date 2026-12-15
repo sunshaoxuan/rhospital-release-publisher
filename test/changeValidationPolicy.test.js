@@ -12,10 +12,19 @@ test('plugin modules select their isolated consumer once without application reg
 test('publisher controller owns its public contract and production safety consumers',()=>{
  const check=planChanges('publisher',['src/releasePublisherCore.js','server.js','public/app.js']).checks.find(check=>check.key==='publisher-plan');
  assert.equal(check.key,'publisher-plan');
- assert.deepEqual(check.tests,['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js']);
+ assert.equal(check.timeoutSeconds,process.platform==='win32'?900:420);
+ assert.deepEqual(check.tests,['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js']);
  for(const file of ['src/releasePluginCandidate.js','src/releasePlugin.js','src/gameProductionDatabase.js','test/helpers/ownedFixtures.js'])assert(check.inputs.includes(file),file);
  assert(!check.inputs.some(file=>/localCheckPolicy|currentBehavior|CheckInputs/.test(file)));
 });
+test('gateway route implementation and tests share one plan check',()=>{
+ const paths=['scripts/game-static-assets.mjs','test/gameStaticAssets.test.js'];
+ for(const file of paths)assert.deepEqual(keys([file]),['publisher-plan']);
+ const [check]=planChanges('publisher',paths).checks;
+ for(const file of [...paths,'src/gameExecution.js'])assert(check.inputs.includes(file));
+ assert.equal(check.tests.filter(file=>file===paths[1]).length,1);
+});
+
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);

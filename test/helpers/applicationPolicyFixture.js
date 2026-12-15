@@ -23,7 +23,7 @@ function gameMaterial({standby=false,extra=[],baseline,checks}={}) {
  return {version:2,admission:{direction:'forward',modes:['image','deploy'],
    guards:['cutover-contract','jpa-schema','database-impact'],
    checks:checks||['test-game-backend','verify-game-static-assets-predeploy','pre-deploy-checklist','final-runtime-check','verify-game-static-delivery']},
-   target:'game',gateway:'game-static',cutover:'online',standby,rehearsal:'rehearse-game-static-assets',
+   target:'game',gateway:'game-static',gatewayProbePath:'/sw.js',cutover:'online',standby,rehearsal:'rehearse-game-static-assets',
   scope:{paths:['Dockerfile','docker-compose.yml','entrypoint.sh','pom.xml'],prefixes:['src/main/','newrelic/','scripts/migration/']},
   baseline:{commit:baseline,status:'EXECUTED',evidence:'keys',completed:['final-runtime-check']},
   prepare:['git-status-before-update','validate-release-input','validate-game-static-delivery-prerequisites',

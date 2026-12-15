@@ -348,7 +348,7 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
       summary: '在代码切换、耗时测试和所有生产动作前确认登录验收条件，并用现有清单中的真实对象检查双前置已加载本地内容寻址路由',
       command: chainPowerShellCommands([
         gameStaticDeliveryPrerequisiteCheckCommand(appTag, env),
-        gameStaticAssetRoutePreflightCommand(gatewayStaticConfigPath(env))
+        gameStaticAssetRoutePreflightCommand(gatewayStaticConfigPath(env), execution.gatewayProbePath)
       ]),
       validation: '必须输出 game_static_delivery_browser=PASS、game_static_delivery_prerequisites=PASS 和两台 gateway_static_route_preflight=PASS，令牌内容不得写入命令、日志或发布历史',
       actionType: 'local-check',
@@ -1171,9 +1171,9 @@ function gameStaticAssetArtifactCommand(mode, imageTag, appTag, configPath, dock
   return `node ${shellToken(scriptPath)} --mode ${shellToken(mode)} --image ${shellToken(`${imageTag}-frontend-assets`)} --app-tag ${shellToken(appTag)} --config ${shellToken(configPath)}${productionConfigArgument}${dockerContextArgument}`;
 }
 
-function gameStaticAssetRoutePreflightCommand(configPath) {
+function gameStaticAssetRoutePreflightCommand(configPath, probePath) {
   const scriptPath = path.resolve(__dirname, '..', 'scripts', 'game-static-assets.mjs');
-  return `node ${shellToken(scriptPath)} --mode route-check --config ${shellToken(configPath)}`;
+  return `node ${shellToken(scriptPath)} --mode route-check --config ${shellToken(configPath)} --probe-path ${shellToken(probePath)}`;
 }
 
 function createForumPlan(projectRoot, request, env = process.env) {

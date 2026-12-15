@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import gameExecution from '../src/gameExecution.js';
 
 const HASH_PATTERN = /^[0-9a-f]{20}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -79,7 +80,7 @@ function run(command, args, options = {}) {
     if (result.status !== 0) {
         throw new Error(`${command} failed: ${(result.stderr || result.stdout || '').trim()}`);
     }
-    return (result.stdout || '').trim();
+    return options.rawOutput ? result.stdout : (result.stdout || '').trim();
 }
 
 function extractArtifact(imageTag, outputRoot, dockerContext = '') {
@@ -412,21 +413,32 @@ function headAsset(gateway, entry) {
     });
 }
 
-export function latestGatewayManifestEntry(gateway, runCommand = run) {
-    const script = String.raw`set -eu
-root="$1"
+export function latestGatewayManifestEntry(gateway, probePath, runCommand = run) {
+    const selected = gameExecution.validateGatewayProbePath(probePath);
+    // SSH joins remote arguments as shell input. Send quoted data in stdin instead.
+    const literal = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const script = String.raw`set -euo pipefail
+root=${literal(gateway.remoteAssetRoot)}
+probe=${literal(selected)}
 manifest="$(find "$root/manifests" -maxdepth 1 -type f -name '*.tsv' -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')"
 test -n "$manifest"
-sed -n '1p' "$manifest"`;
-    const line = runCommand('ssh', [...sshArgs(gateway), 'bash', '-s', '--', gateway.remoteAssetRoot], {
-        input: script
+awk -F '\t' -v probe="$probe" '{ sub(/\r$/, "") } $4 == probe { print; if (++matches == 2) exit }' "$manifest"`;
+    // Return at most two rows, even for manifests larger than spawnSync's output buffer.
+    const rows = runCommand('ssh', [...sshArgs(gateway), 'bash', '-s'], {
+        input: script, rawOutput: true
     });
-    return parseManifest(`${line}\n`)[0];
+    const matches = rows.split(/\r?\n/).filter(line => line.split('\t')[3] === selected);
+    if (matches.length !== 1) {
+        throw new Error(`${gateway.id} latest manifest requires exactly one entry for ${selected}, found ${matches.length}`);
+    }
+    return parseManifest(matches[0])[0];
 }
 
-export async function verifyGatewayRoutes(gateways, readEntry = latestGatewayManifestEntry, probe = headAsset) {
+export async function verifyGatewayRoutes(gateways, probePath, readEntry = latestGatewayManifestEntry, probe = headAsset) {
+    const selected = gameExecution.validateGatewayProbePath(probePath);
     for (const gateway of gateways) {
-        const entry = readEntry(gateway);
+        const entry = readEntry(gateway, selected);
+        if (entry.publicPath !== selected) throw new Error(`${gateway.id} unexpected probe path`);
         await probe(gateway, entry);
         console.log(`gateway_static_route_preflight=PASS gateway=${gateway.id} sample=${entry.publicPath}`);
     }
@@ -538,7 +550,7 @@ function loadConfig(configPath, options = {}) {
     return validateGatewayList(config.gateways);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
     const values = {};
     for (let index = 0; index < argv.length; index += 2) {
         const name = argv[index];
@@ -546,6 +558,7 @@ function parseArgs(argv) {
         if (!name?.startsWith('--') || value === undefined) {
             throw new Error(`invalid argument near ${name || '(empty)'}`);
         }
+        if (name === '--probe-path' && Object.hasOwn(values, 'probe-path')) throw new Error('duplicate --probe-path');
         values[name.slice(2)] = value;
     }
     if (!['validate', 'stage', 'verify', 'rehearse', 'route-check'].includes(values.mode)) {
@@ -557,6 +570,12 @@ function parseArgs(argv) {
     if (values.mode === 'route-check' && !values.config) {
         throw new Error('--config is required for route-check');
     }
+    if (values.mode === 'route-check') {
+        if (!values['probe-path']) throw new Error('--probe-path is required for route-check');
+        gameExecution.validateGatewayProbePath(values['probe-path']);
+    } else if (Object.hasOwn(values, 'probe-path')) {
+        throw new Error('--probe-path is only valid for route-check');
+    }
     if (values.mode === 'rehearse' && !values['production-config']) {
         throw new Error('--production-config is required for rehearsal');
     }
@@ -567,7 +586,7 @@ async function main() {
     const args = parseArgs(process.argv.slice(2));
     if (args.mode === 'route-check') {
         const gateways = loadConfig(path.resolve(args.config));
-        await verifyGatewayRoutes(gateways);
+        await verifyGatewayRoutes(gateways, args['probe-path']);
         return;
     }
     const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rhospital-static-assets-'));
