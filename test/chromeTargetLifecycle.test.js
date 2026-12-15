@@ -345,11 +345,34 @@ test('cleanup is awaited without blocking timers before exposing the action resu
   assert.equal(fs.existsSync(f.profile), false);
 });
 
-test('Windows profile cleanup retries a real file lock until its asynchronous release', {
-  skip: process.platform !== 'win32', timeout: 20000
+test('profile cleanup waits for a real file lock until its asynchronous release', {
+  timeout: 20000
 }, async t => {
   const f = await fixture(t);
   delete f.dependencies.removeProfile;
+  if(process.platform!=='win32'){
+    // POSIX unlink ignores advisory locks. Explicitly wait for the exclusive lock.
+    const lock=async(file,timeout)=>new Promise((resolve,reject)=>{
+      const child=spawn('flock',['-w',String(timeout),file,'true']);
+      child.once('error',reject);child.once('close',resolve);
+    });
+    f.dependencies.removeProfile=async(directory,options)=>{
+      assert.equal(await lock(path.join(directory,'locked-file'),5),0);
+      await fs.promises.rm(directory,options);
+    };
+    await f.run(async()=>{
+      const file=path.join(f.profile,'locked-file');
+      const locker=spawn('flock',[file,'sh','-c','echo LOCKED; sleep 0.7']);
+      await new Promise((resolve,reject)=>{
+        locker.once('error',reject);locker.stdout.once('data',resolve);
+        locker.once('exit',()=>reject(Error('lock unavailable')));
+      });
+      assert.equal(await lock(file,0),1);
+      return true;
+    });
+    assert.equal(fs.existsSync(f.profile),false);
+    return;
+  }
   let locker;
   let lockerClosed;
   t.after(async () => {

@@ -1,0 +1,196 @@
+{
+  "protocol": "game-recovery-declaration/v1",
+  "mode": "AUTHORIZED_REVIEW_ONLY",
+  "target": "game",
+  "productionWrites": false,
+  "incident": {
+    "historyId": "2026-12-15T06:08:28.182Z-20261215",
+    "jobId": "1797313313375-e2ba8f9750778",
+    "historySha256": "df6e66e4b0d125842909de7176f9f3a129c3f6a8e4f7c2051bef9c3c487134ed",
+    "commit": "7afd9f3e381333b83855c13db69b857a9104167a",
+    "displayTag": "hospital-backend:20261215",
+    "completedStepKeys": [
+      "git-status-before-update",
+      "validate-release-input",
+      "validate-game-static-delivery-prerequisites",
+      "validate-game-release-resources",
+      "git-fetch",
+      "git-update",
+      "capture-release-commit",
+      "validate-release-impact-checklist",
+      "validate-game-sso-source",
+      "validate-game-source-impact",
+      "test-game-backend",
+      "build-image",
+      "build-game-static-assets",
+      "validate-game-image",
+      "resolve-ssh-target",
+      "game-prd2-migration-readiness",
+      "read-remote-compose",
+      "game-database-preflight",
+      "validate-game-database-migration-compatibility",
+      "publish-image",
+      "validate-game-startup-contract",
+      "stage-game-static-assets",
+      "verify-game-static-assets-predeploy",
+      "backup-game-release",
+      "apply-database-migrations",
+      "pre-deploy-checklist",
+      "update-remote-compose",
+      "deploy-stack",
+      "commit-game-cutover",
+      "final-runtime-check",
+      "game-prd2-runtime-contract"
+    ],
+    "failedStep": "verify-game-static-delivery",
+    "appliedCount": 2,
+    "publisherCommit": "4acc6ebc578e4ed4472ac0d5a39c00919d766c81",
+    "tree": "64b97900508c461f1c1a6b460d7baff7c8a7ab07"
+  },
+  "inputs": {
+    "gameGitSha256": {
+      "release/publisher/game-policy.json": "e13be2f5805cc50a7fc518e10c3e4fded3b585ca600abc3724beafec21ceefdd",
+      "release/publisher/game.json": "d54f5d7a556cdd22927a5c7ba031b6ae4137fd32d345b817657cdc0830ba9a56",
+      "release/publisher/game-execution.json": "782f064da02172bfeed9db1808bd0317434174a0ef97952cd813f157f20feef1",
+      "release/publisher/checks/verify-emergency-guard-release.mjs": "6a0efc2dcab242d637747b400894cdadddf85733263c6c744cb40ecd4facea87",
+      "release/publisher/checks/verify-game-static-delivery.mjs": "9a790eb72581774b929ea5e041384bf91f5b036ab0471a630dfcb8bc0c5ac471",
+      "release/publisher/checks/verify-relations-release.mjs": "947af006ecc79a98c9589b6b33917e5da0de82ea4706aa2da767ed5589299cd8",
+      "release/publisher/policy/ReleaseDatabaseAudit.java": "4486cffdc43c95f569b91a537db0c6192b1cac4faa31067efbcc6ca203a1c85d",
+      "release/publisher/policy/before-rollback.sql": "2b705a245a7ce555299fc314adf4cd5c6208661dbcb1b836b1d3e473c7d64492",
+      "release/publisher/policy/browser-ready.js": "f9942ccca460d1c83876816ea44b163694d27d2d9a45cdecd3eafebf5689e7de",
+      "release/publisher/policy/catalog-logs.sh": "523f4b00784a3c7db1d64aee2fc2d97c1701ae9e3132802166c81d8ce408cfa0",
+      "release/publisher/policy/catalog-post-deploy.sh": "a2787755807d39ec08b8c5f13d9f923fd5d0ebd007934d8876329d38884b41cf",
+      "release/publisher/policy/catalog-preflight.sql": "5d1121037091fe9b5915625980d27fc0bd3c97b047bc60c62add9ffc1b155e6d",
+      "release/publisher/policy/runtime-probes.sh": "07c5885ae2f244e59d426b93677af15e949889f0820823ae835a0fa303490414",
+      "release/publisher/policy/scheduler-guard.py": "a2fa74a9413e3012740cca36201aaf34c64565c1345fb811c39bbf064160dc3c",
+      "release/publisher/policy/scheduler-observation.sql": "3dcefbf7e2b642cfbfbd1190d61ef24f664bd48e4d3947fd4cf12f9e574ab24f",
+      "release/publisher/policy/startup-log.sh": "4c69375c3241ea24681b0995b705b129f4869d650db6f7938e8ea4ed6d2bbee0"
+    },
+    "publisherGitSha256": {
+      "scripts/release-browser-host.mjs": "81fe36a0312d5e7f6f974f492ebaa3cfde82d2c5d3f37d84b8a1e029b8a47328",
+      "scripts/run-application-check.mjs": "4d6ffa2af09b562a611f375701cd15803cfe50c148cbfe3c6322af4de9a6cd71",
+      "src/applicationNodeCheck.js": "ef97bb2f3fe0e26d80516dc4c108d50f37f9599cbaadea1c325e1f0373e1aa1c",
+      "src/applicationReleasePolicy.js": "566348906556678ecdb1b21764d5cb3f8c6bfc543b0c481d0df7418ac9ee1264",
+      "src/changeValidationReceipts.js": "23370b2e4187764c04b95ada8a872531c639bc0792b0b89e61bca6eb87f64b4b",
+      "src/changeValidationGit.js": "fb0cdd63e0f183d3829c515153a44193f1e1133e312c3e6c91121426400daeb5",
+      "src/releasePlanSources.js": "85eeb9767b62272c6ee61faae19bf0dfc7bba08e4576a35bbafb11a97155b1af"
+    },
+    "ownedInputHash": "5fae3ed395ee903f541391547aad0650df296a0ef1feacafaa5902380800b0ee"
+  },
+  "applied": [
+    {
+      "path": "scripts/migration/20261210_add_joyful_christmas_rewards.sql",
+      "sha256": "b6a5cc6441e6e169c6bdd50b33c641bbce7036a4d1e8b0447a3685623a4f0d4a"
+    },
+    {
+      "path": "scripts/migration/20261211_add_joyful_christmas_product.sql",
+      "sha256": "3d5a0a1827dab5099c6ffed1425ca03eaf8f29761b893a99a8e8d6b469d5d31f"
+    }
+  ],
+  "review": {
+    "onlyStep": "verify-game-static-delivery",
+    "check": "application.static-delivery",
+    "entrypoint": "release/publisher/checks/verify-game-static-delivery.mjs",
+    "runner": "scripts/run-application-check.mjs",
+    "timeoutSeconds": 2100,
+    "diagnostics": "publisher-phase-observer/v1",
+    "marker": "game_static_delivery_validation=PASS",
+    "outer": "application-runtime-result/v1",
+    "phases": [
+      "cold",
+      "warm",
+      "steam"
+    ]
+  },
+  "baseline": "7afd9f3e381333b83855c13db69b857a9104167a",
+  "forbidReapply": [
+    "scripts/migration/20261210_add_joyful_christmas_rewards.sql",
+    "scripts/migration/20261211_add_joyful_christmas_product.sql"
+  ],
+  "reuse": [
+    "git-status-before-update",
+    "validate-release-input",
+    "validate-game-static-delivery-prerequisites",
+    "validate-game-release-resources",
+    "git-fetch",
+    "git-update",
+    "capture-release-commit",
+    "validate-release-impact-checklist",
+    "validate-game-sso-source",
+    "validate-game-source-impact",
+    "test-game-backend",
+    "build-image",
+    "build-game-static-assets",
+    "validate-game-image",
+    "resolve-ssh-target",
+    "game-prd2-migration-readiness",
+    "read-remote-compose",
+    "game-database-preflight",
+    "validate-game-database-migration-compatibility",
+    "publish-image",
+    "validate-game-startup-contract",
+    "stage-game-static-assets",
+    "verify-game-static-assets-predeploy",
+    "backup-game-release",
+    "apply-database-migrations",
+    "pre-deploy-checklist",
+    "update-remote-compose",
+    "deploy-stack",
+    "commit-game-cutover",
+    "final-runtime-check",
+    "game-prd2-runtime-contract"
+  ],
+  "site": {
+    "runtimeImage": {
+      "indexOrManifestDigest": "sha256:996c6c5d5a8532081ade79b8d11bc6e5e700116697a4713af1544a0635e7c010",
+      "platform": "linux/amd64",
+      "configId": "sha256:10abfd8361c26e0c8e0cb6977a42bfaf92a58a9299c3a321c0b95ddb03dc9a74",
+      "orderedLayers": [
+        "sha256:83404f6c39bf1ffbebc5de6c52dc707c4d160715c807d9e28a4febae9001efab"
+      ],
+      "provenanceCommit": "7afd9f3e381333b83855c13db69b857a9104167a",
+      "archiveSha256": "38994bf4d2d22a9bd81317ae026af4f2d5e878ea70a6a093908c5d5ac7462f62"
+    },
+    "staticImage": {
+      "indexOrManifestDigest": "sha256:e39773d4feaaecab836fcadf6ae674fa0a63edda59f7e39dfc43e69c9207d4b7",
+      "platform": "linux/amd64",
+      "configId": "sha256:e7ba383731a6f650ba43f7e455c84fc08f43b3212a14775a6acdd872145b913b",
+      "orderedLayers": [
+        "sha256:ccfe2cf85aff9239889e28cfe118e2725634227eb7774be4d6fe15748456109d"
+      ],
+      "provenanceCommit": "7afd9f3e381333b83855c13db69b857a9104167a",
+      "archiveSha256": "0f2b40f8ee94005d3ee728ba41bf7159e27fed1bd53fc8e07fccd9ea9f613b5c"
+    },
+    "rolloutId": "synthetic",
+    "databaseId": "fake-db",
+    "composeSha256": "db669af634b75c7f298400f3b6c2aa8ba54998bac83e23d10ab4eaadc4b50ccf",
+    "instances": [
+      "synthetic"
+    ],
+    "manifestSha256": "35c53b7986dfb2897e7e2e9cdf56c69a49d2c1bcccaea7c310d60b11b59c9397",
+    "gateways": [
+      "fixture-A",
+      "fixture-B"
+    ],
+    "gatewayConfigSha256": "b0d4913f313bf0e18b6ec2d81d84ff748bdd415a26cb32243978b22b248567bc",
+    "migrationReceipts": [
+      {
+        "path": "scripts/migration/20261210_add_joyful_christmas_rewards.sql",
+        "sha256": "b6a5cc6441e6e169c6bdd50b33c641bbce7036a4d1e8b0447a3685623a4f0d4a",
+        "receiptId": "fixture-0",
+        "committed": true
+      },
+      {
+        "path": "scripts/migration/20261211_add_joyful_christmas_product.sql",
+        "sha256": "3d5a0a1827dab5099c6ffed1425ca03eaf8f29761b893a99a8e8d6b469d5d31f",
+        "receiptId": "fixture-1",
+        "committed": true
+      }
+    ],
+    "businessStateSha256": "4ba69735ca53765ed6a709edb56c6ea236b7193a3b29a6b390c346f0f4340e4e",
+    "originalReceiptSha256": "6f32860910ca0fb2a20c7fda143666b09dbf8db5238195c90a586fb542ff0cad"
+  },
+  "nextSql": [
+    "scripts/migration/20261215_balance_christmas_rewards.sql"
+  ]
+}

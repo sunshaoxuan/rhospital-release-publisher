@@ -161,6 +161,17 @@
       <h3 id="recovery-title">现场恢复未完成，禁止自动重试</h3>
       <p id="recovery-note" role="status"></p>
       <dl id="recovery-facts"></dl>
+      <p>协议 v1 · 仅复核原静态交付检查。预览核对现场，执行和裁决分别需要独立签署。</p>
+      <div class="recovery-actions" id="review-operations">
+        <button type="button" class="secondary slim" data-review="diff">只读差异</button>
+        <button type="button" class="secondary slim" data-review="inspect">校验声明</button>
+        <button type="button" class="secondary slim" data-review="status">查看状态与证据</button>
+        <button type="button" class="secondary slim" data-review="preview">核对现场并预览</button>
+        <button type="button" class="primary slim" data-review="review" disabled>按授权执行复核</button>
+        <button type="button" class="primary slim" data-review="decide" disabled>按授权完成裁决</button>
+      </div>
+      <p id="review-progress" role="status"></p>
+      <details><summary>查看声明、复用步骤与签署记录</summary><pre id="review-output"></pre></details>
       <div class="recovery-actions">
         <button type="button" class="secondary slim" id="review-history">查看发布历史</button>
         <button type="button" class="secondary slim" id="review-refresh">只读刷新</button>

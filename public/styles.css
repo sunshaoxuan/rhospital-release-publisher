@@ -1202,3 +1202,8 @@ button.danger {
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 #recovery-review:not([hidden]) + #pipeline { display: none; }
 .history-card:focus { outline: 3px solid var(--blue); outline-offset: 3px; }
+
+#review-output { max-height: 24rem; white-space: pre-wrap; overflow: auto; font-size: 13px; }
+#review-progress { font-weight: 650; overflow-wrap: anywhere; }
+#recovery-review details { margin-bottom: 16px; }
+#recovery-review summary { cursor: pointer; }

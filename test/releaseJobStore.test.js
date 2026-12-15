@@ -28,11 +28,13 @@ test('active endpoint reports cleanup occupancy and preserves the existing job f
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const start = server.indexOf("    if (pathname === '/api/jobs/active'");
   const end = server.indexOf("    if (pathname.startsWith('/api/jobs/')", start);
-  const context = {pathname: '/api/jobs/active', req: {method: 'GET'}, res: {}, requestUrl: new URL('http://localhost/api/jobs/active'),
+  const context = {recoveryProgress:'', pathname: '/api/jobs/active', req: {method: 'GET'}, res: {}, requestUrl: new URL('http://localhost/api/jobs/active'),
     publisherActivity, jobs: new Map(), jobControllers: new Map([['cleanup', {}]]), sendJson: (_response, status, body) => ({status, body})};
   const result = vm.runInNewContext(`(() => {${server.slice(start, end)}})()`, context);
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, {busy: true, job: null});
+  context.jobControllers.clear();context.recoveryProgress='gate-A cold';
+  assert.equal(vm.runInNewContext('(() => {'+server.slice(start,end)+'})()',context).body.busy,true);
 });
 
 test('persists only running and cancelling jobs', () => {

@@ -385,3 +385,7 @@ Steam 登录修复增加配对的 verify-game-steam-auth 与 verify-game-steam-r
 ## 2026-09-18 门牌场景验收
 
 新增可执行 verify-game-doorplate-ui 发布门禁，执行空地场景生命周期、门牌导航和聊天回归，并校验当前源码与最终本地容器视觉证据摘要。未知检查名继续拒绝。
+
+## 游戏恢复复核 v1
+
+增加切换后静态交付末步的独立复核、受信现场签章、分次授权、历史保护和一次性恢复基线。协议与游戏交接见 docs/tasks/game-recovery-review.md。
