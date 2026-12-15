@@ -388,32 +388,40 @@ test('image refresh shows an unverified candidate and requests only the final pl
   }
 });
 
-test('formal submission requires explicit preview SHA and gives local feedback without replay',async()=>{
- const source=appSource(),sha='a'.repeat(40),calls=[],button={},selectPreview={},feedback={classList:{toggle(){}}};
+test('formal latest pins the exact preview SHA without reselecting, falling forward or replaying',async()=>{
+ const source=appSource(),sha='a'.repeat(40),calls=[],button={},feedback={classList:{toggle(){}}};
  const request={releaseTarget:'game',dryRun:false,gitCommit:'latest',appTag:'v1'};
- const context=vm.createContext({selectPreview,feedback,gitCommits:[{hash:sha}],executionSubmitting:false,
-   currentPlan:{previewId:'id',gitCommit:sha,changeAnalysis:{targetCommit:sha},releaseTarget:'game',dryRun:false},
+ const context=vm.createContext({feedback,executionSubmitting:false,
+   currentPlan:{previewId:'id',gitCommit:sha,changeAnalysis:{targetCommit:sha},config:{execution:{commit:sha}},releaseTarget:'game',dryRun:false},
    previewInputs:JSON.stringify(request),payload:()=>({...request}),activeJobId:'',planRequestId:0,planFlight:null,
    document:{getElementById:()=>button},setStatus(){},renderLogs(){},lockExecutionInputs(){},renderJob(){},pollJob:async()=>{},
    requestJson:(url,options)=>new Promise((resolve,reject)=>calls.push({url,body:JSON.parse(options.body),resolve,reject}))});
  vm.runInContext(source.slice(source.indexOf('  function showExecutionFeedback('),source.indexOf('  async function resumeActiveJob(')),context);
- await context.execute();
- assert.equal(calls.length,0);assert.equal(button.disabled,true);assert.equal(selectPreview.hidden,false);
- assert.match(feedback.textContent,/明确选择/);assert.equal(selectPreview.title,sha);
- request.gitCommit=sha;
+ assert.equal(context.checkExecutionPreview(request),true);
+ assert.equal(button.disabled,false);assert.match(feedback.textContent,/已锁定 master · a{12}/);
+ request.gitCommit='b'.repeat(40);
  await context.execute();assert.equal(calls.length,0);
  context.previewInputs=JSON.stringify(request);
+ await context.execute();assert.equal(calls.length,0);
+ request.gitCommit='latest';
+ context.previewInputs=JSON.stringify(request);
+ context.currentPlan.config.execution.commit='b'.repeat(40);
+ await context.execute();assert.equal(calls.length,0);
+ context.currentPlan.config.execution.commit=sha;
  context.currentPlan.changeAnalysis.targetCommit='b'.repeat(40);
  await context.execute();assert.equal(calls.length,0);
  context.currentPlan.changeAnalysis.targetCommit=sha;
  const pending=context.execute();await context.execute();
- assert.equal(calls.length,1);assert.deepEqual(calls[0].body,request);
+ assert.equal(calls.length,1);assert.deepEqual(calls[0].body,{...request,gitCommit:sha});
+ assert.equal(request.gitCommit,'latest');
  assert.match(feedback.textContent,/正在提交/);
  calls[0].reject(Error('master 已变化'));await assert.rejects(pending,/master 已变化/);
  assert.match(feedback.textContent,/master 已变化/);
  await context.execute();assert.equal(calls.length,1);
+ request.gitCommit=sha;
  context.previewInputs=JSON.stringify(request);
  const accepted=context.execute();calls[1].resolve({id:'job-1'});await accepted;
+ assert.deepEqual(calls[1].body,request);
  assert.equal(context.activeJobId,'job-1');await context.execute();assert.equal(calls.length,2);
  assert.equal(context.checkExecutionPreview({...request,dryRun:true,gitCommit:'latest'}),true);
  assert.equal(context.checkExecutionPreview({...request,releaseTarget:'forum'}),true);
