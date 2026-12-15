@@ -1111,7 +1111,9 @@ button.danger {
 .flow-copy p { overflow-wrap: anywhere; }
 .overview-grid .flow-head { align-items: start; flex-wrap: wrap; gap: 14px; }
 .overview-grid .plan-image-summary { text-align: left; width: 100%; }
-.overview-grid .image-summary-row { justify-content: flex-start; }
+.overview-grid .image-summary-row { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: 8px; }
+.overview-grid .image-summary-row > span { margin: 0; }
+.overview-grid .image-summary-row strong { justify-content: flex-start; }
 .overview-sidebar .summary-metrics { grid-template-columns: 1fr; }
 .overview-sidebar .config-details { margin-top: 16px; }
 .overview-sidebar .actions { gap: 8px; flex-wrap: wrap; }

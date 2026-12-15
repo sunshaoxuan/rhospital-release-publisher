@@ -102,6 +102,7 @@
 
   let latestConfig = null;
   let configLoadRequestId = 0;
+  let preparingConfig = false;
   let planRequestId = 0;
   let gitBranches = [];
   let gitCommits = [];
@@ -178,20 +179,21 @@
     if (isError) {
       field.classList.add('is-error');
     }
-    field.textContent = value;
+    if (field.textContent !== value) field.textContent = value;
   }
 
   function renderPendingImage(config) {
     const tag = appTag.value.trim();
     if (!config?.imageName || config.releaseTarget !== releaseTarget.value ||
         !/^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/.test(tag)) return false;
-    const value = `${config.imageName}:${tag}（待核验）`;
+    const value = `${config.imageName}:${tag}`;
     setStaticValue(fields.targetImageFlow, value);
     setStaticValue(fields.targetImage, value);
     return true;
   }
 
   function renderPlanLoading(config = latestConfig) {
+    pipeline.inert = false;
     pipeline.replaceChildren();
     if (!renderPendingImage(config)) {
       setLoadingValue(fields.targetImageFlow, '正在计算');
@@ -201,6 +203,7 @@
   }
 
   function renderPlanError(message) {
+    pipeline.inert = false;
     pipeline.replaceChildren();
     pipeline.setAttribute('aria-busy', 'false');
     const node = document.createElement('article');
@@ -357,7 +360,7 @@
     const nextSource=displayedJobId||plan.previewId;
     currentPlan=plan;
     if(previousSource!==nextSource){invalidateDetail();selectedDetail=null;detailRevision=0;}
-    document.getElementById('flow-title').textContent=displayedJobId?'本次执行流程':'下一份发布计划（未执行）';
+    document.getElementById('flow-title').textContent=displayedJobId?'本次执行流程':'发布预览';
     const remoteImageState = latestConfig ? {
       remoteOnlineResolved: latestConfig.remoteOnlineResolved,
       remoteOnlineImage: latestConfig.remoteOnlineImage,
@@ -629,6 +632,7 @@
   }
 
   function renderPipeline(planSteps) {
+    pipeline.inert = false;
     if (!window.__releaseConsoleFirstFlowRenderedAt) {
       window.__releaseConsoleFirstFlowRenderedAt = performance.now() - bootStartedAt;
     }
@@ -890,6 +894,7 @@
   async function loadConfig(resetTargetValues = false, allowAutomaticTarget = true) {
     void loadReleaseStatus();
     const requestId = ++configLoadRequestId;
+    preparingConfig = true;
     invalidatePlanRequest();
     currentPlan = null;
     setStatus('读取配置中', '');
@@ -922,11 +927,13 @@
       }
       await loadRemoteTag(config, requestId);
       if (requestId !== configLoadRequestId) return;
-      await plan();
+      preparingConfig = false;
+      const preview = await plan();
       if (requestId !== configLoadRequestId) return;
-      setStatus('配置已读取', 'success');
+      if (preview && currentPlan === preview) setStatus('配置已读取', 'success');
     } finally {
       if (requestId === configLoadRequestId) {
+        preparingConfig = false;
         forumImageMode.disabled = releaseTarget.value !== 'forum';
       }
     }
@@ -1133,16 +1140,24 @@
     if (!activeJobId && !executionSubmitting) {
       document.getElementById('release-diagnostics').replaceChildren();
       document.getElementById('execute-btn').disabled = formalGame(payload());
-      showExecutionFeedback(dryRun.checked ? '' : '正在核对正式发布计划，请稍候。');
+      showExecutionFeedback(dryRun.checked ? '' : '核对中…');
     }
   }
   async function plan() {
     if(activeJobId)return null;
+    // loadConfig will submit the latest form once the target and tag are final.
+    if(preparingConfig){invalidatePlanRequest();return null;}
     const request=payload(),key=JSON.stringify(request);
     if(planFlight?.key===key)return planFlight.promise;
+    const modeOnly = currentPlan?.previewId && !displayedJobId && !request.remoteRehearsal &&
+      previewInputs === JSON.stringify({...request,dryRun:!request.dryRun});
     invalidatePlanRequest();const requestId=planRequestId,controller=new AbortController();
     const promise=(async()=>{
-      setStatus('正在生成发布流程','');renderPlanLoading();
+      setStatus('正在生成发布流程','');
+      if(modeOnly){
+        pipeline.inert=true;
+        pipeline.setAttribute('aria-busy','true');
+      }else renderPlanLoading();
       displayedJobId='';currentPlan=null;selectedDetail=null;invalidateDetail();renderStepOptions();renderSelectedStep();
       if(!request.appTag){pipeline.setAttribute('aria-busy','false');setStaticValue(fields.targetImageFlow,'等待镜像 TAG');setStaticValue(fields.targetImage,'等待镜像 TAG');setStatus('等待镜像 TAG','');showExecutionFeedback('请填写镜像 TAG');return null;}
       try{
