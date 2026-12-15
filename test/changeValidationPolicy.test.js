@@ -13,16 +13,18 @@ test('publisher controller owns its public contract and production safety consum
  const check=planChanges('publisher',['src/releasePublisherCore.js','server.js','public/app.js']).checks.find(check=>check.key==='publisher-plan');
  assert.equal(check.key,'publisher-plan');
  assert.equal(check.timeoutSeconds,process.platform==='win32'?900:420);
- assert.deepEqual(check.tests,['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js']);
+ assert.deepEqual(check.tests,['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js']);
  for(const file of ['src/releasePluginCandidate.js','src/releasePlugin.js','src/gameProductionDatabase.js','test/helpers/ownedFixtures.js'])assert(check.inputs.includes(file),file);
  assert(!check.inputs.some(file=>/localCheckPolicy|currentBehavior|CheckInputs/.test(file)));
 });
 test('gateway route implementation and tests share one plan check',()=>{
- const paths=['scripts/game-static-assets.mjs','test/gameStaticAssets.test.js'];
+ const paths=['scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js'];
  for(const file of paths)assert.deepEqual(keys([file]),['publisher-plan']);
  const [check]=planChanges('publisher',paths).checks;
  for(const file of [...paths,'src/gameExecution.js'])assert(check.inputs.includes(file));
- assert.equal(check.tests.filter(file=>file===paths[1]).length,1);
+ for(const file of paths.filter(p=>p.startsWith('test/')))assert.equal(check.tests.filter(t=>t===file).length,1);
+ assert(!check.tests.includes('scripts/gateway-delta.py'));
+ assert.deepEqual(keys([...paths,...paths]),['publisher-plan']);
 });
 
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{

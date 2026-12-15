@@ -69,13 +69,14 @@ test('remote rehearsal script covers create, delete detection, restore and clean
   rehearsalModule = rehearsalModule || await import('../scripts/game-static-assets.mjs');
   const script = rehearsalModule.buildRehearsalRemoteScript();
 
-  assert.match(script, /scp|tar -xzf/);
+  assert.doesNotMatch(script, /tar -xzf/);
+  assert.match(script, /manifests\/\$tag.tsv/);
   assert.match(script, /rehearsal_create_validate=PASS/);
   assert.match(script, /rm -f "\$first_destination"/);
   assert.match(script, /rehearsal_delete_detection=PASS/);
   assert.match(script, /rehearsal_restore_validate=PASS/);
   assert.match(script, /gateway_static_rehearsal=PASS/);
-  assert.match(script, /if ! test -f "\$source_file" \|\| ! test -f "\$destination"; then\s+return 1/);
+  assert.match(script, /if ! test -f "\$destination"; then\s+return 1/);
   assert.match(script, /rm -rf "\$run_root"/);
   assert.match(script, /rmdir "\$base"/);
   assert.match(script, /test ! -e "\$base"/);
@@ -100,10 +101,10 @@ test('remote rehearsal checks the loaded gateway route and an existing local obj
 
 test('remote rehearsal forwards gateway PASS markers to the publisher log', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '..', 'scripts', 'game-static-assets.mjs'), 'utf8');
-  assert.match(source, /const output = run\('ssh'/);
+  assert.match(source, /const output = send\('ssh'/);
   assert.match(source, /output\.split\(\/\\r\?\\n\/\)\.filter\(Boolean\)\.forEach|for \(const line of output\.split/);
-  assert.match(source, /console\.log\(line\)/);
-  assert.match(source, /gateway\.productionAssetRoot \|\| ''/);
+  assert.match(source, /log\(line\)/);
+  assert.match(source, /gateway\.productionAssetRoot \|\| "''"/);
 });
 
 test('production static verification includes response evidence on failure', () => {

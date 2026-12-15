@@ -1,0 +1,237 @@
+[
+  {
+    "name": "empty",
+    "oldTgzBytesPerGateway": 13809,
+    "expected": {
+      "A": [
+        "/main.js",
+        "/a.png",
+        "/b.png",
+        "/logo.svg"
+      ],
+      "B": [
+        "/main.js",
+        "/a.png",
+        "/b.png",
+        "/logo.svg"
+      ]
+    },
+    "transfers": {
+      "A": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "4937a5f7906f6e2e15daa9e4ae21a6c125f82edea2dbdcd16545e1d1bddea664"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 12983,
+          "sha256": "9b3adb9f20b80b1d47cbfd9324511e1540ad13597e6f4b05ddb55183d6b6e7d6"
+        }
+      ],
+      "B": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "4937a5f7906f6e2e15daa9e4ae21a6c125f82edea2dbdcd16545e1d1bddea664"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 12983,
+          "sha256": "9b3adb9f20b80b1d47cbfd9324511e1540ad13597e6f4b05ddb55183d6b6e7d6"
+        }
+      ]
+    },
+    "logs": [
+      "static_asset_artifact=PASS files=4",
+      "gateway_static_stage=PASS gateway=A files=4 manifest=/tmp/gwdev/live-53tRu9/A/manifests/empty.tsv",
+      "gateway_static_delta={\"gateway\":\"A\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":0,\"reusedBytes\":0,\"added\":4,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":4,\"rawBytes\":28100,\"compressedBytes\":12983,\"uploadedBytes\":12983,\"manifestBytes\":398,\"inventoryBytes\":37,\"durationMs\":728,\"savedBytes\":0,\"savedPercent\":0,\"verification\":\"PASS\"}",
+      "gateway_static_stage=PASS gateway=B files=4 manifest=/tmp/gwdev/live-53tRu9/B/manifests/empty.tsv",
+      "gateway_static_delta={\"gateway\":\"B\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":0,\"reusedBytes\":0,\"added\":4,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":4,\"rawBytes\":28100,\"compressedBytes\":12983,\"uploadedBytes\":12983,\"manifestBytes\":398,\"inventoryBytes\":37,\"durationMs\":613,\"savedBytes\":0,\"savedPercent\":0,\"verification\":\"PASS\"}"
+    ]
+  },
+  {
+    "name": "same",
+    "oldTgzBytesPerGateway": 13809,
+    "expected": {
+      "A": [],
+      "B": []
+    },
+    "transfers": {
+      "A": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "4937a5f7906f6e2e15daa9e4ae21a6c125f82edea2dbdcd16545e1d1bddea664"
+        }
+      ],
+      "B": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "4937a5f7906f6e2e15daa9e4ae21a6c125f82edea2dbdcd16545e1d1bddea664"
+        }
+      ]
+    },
+    "logs": [
+      "static_asset_artifact=PASS files=4",
+      "gateway_static_stage=PASS gateway=A files=4 manifest=/tmp/gwdev/live-53tRu9/A/manifests/same.tsv",
+      "gateway_static_delta={\"gateway\":\"A\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":4,\"reusedBytes\":28100,\"added\":0,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":0,\"rawBytes\":0,\"compressedBytes\":0,\"uploadedBytes\":0,\"manifestBytes\":398,\"inventoryBytes\":405,\"durationMs\":541,\"savedBytes\":28100,\"savedPercent\":100,\"verification\":\"PASS\"}",
+      "gateway_static_stage=PASS gateway=B files=4 manifest=/tmp/gwdev/live-53tRu9/B/manifests/same.tsv",
+      "gateway_static_delta={\"gateway\":\"B\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":4,\"reusedBytes\":28100,\"added\":0,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":0,\"rawBytes\":0,\"compressedBytes\":0,\"uploadedBytes\":0,\"manifestBytes\":398,\"inventoryBytes\":405,\"durationMs\":517,\"savedBytes\":28100,\"savedPercent\":100,\"verification\":\"PASS\"}"
+    ]
+  },
+  {
+    "name": "one",
+    "oldTgzBytesPerGateway": 13813,
+    "expected": {
+      "A": [
+        "/main.js"
+      ],
+      "B": [
+        "/main.js"
+      ]
+    },
+    "transfers": {
+      "A": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 74,
+          "sha256": "4e82bd2e31be3070e0244a4e468a80f2a2b173cc6813ce4eefe1459f4148962e"
+        }
+      ],
+      "B": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 74,
+          "sha256": "4e82bd2e31be3070e0244a4e468a80f2a2b173cc6813ce4eefe1459f4148962e"
+        }
+      ]
+    },
+    "logs": [
+      "static_asset_artifact=PASS files=4",
+      "gateway_static_stage=PASS gateway=A files=4 manifest=/tmp/gwdev/live-53tRu9/A/manifests/one.tsv",
+      "gateway_static_delta={\"gateway\":\"A\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":3,\"reusedBytes\":22400,\"added\":0,\"changed\":1,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":1,\"rawBytes\":5700,\"compressedBytes\":74,\"uploadedBytes\":74,\"manifestBytes\":398,\"inventoryBytes\":405,\"durationMs\":636,\"savedBytes\":22400,\"savedPercent\":79.72,\"verification\":\"PASS\"}",
+      "gateway_static_stage=PASS gateway=B files=4 manifest=/tmp/gwdev/live-53tRu9/B/manifests/one.tsv",
+      "gateway_static_delta={\"gateway\":\"B\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":3,\"reusedBytes\":22400,\"added\":0,\"changed\":1,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":1,\"rawBytes\":5700,\"compressedBytes\":74,\"uploadedBytes\":74,\"manifestBytes\":398,\"inventoryBytes\":405,\"durationMs\":614,\"savedBytes\":22400,\"savedPercent\":79.72,\"verification\":\"PASS\"}"
+    ]
+  },
+  {
+    "name": "different",
+    "oldTgzBytesPerGateway": 13811,
+    "expected": {
+      "A": [
+        "/main.js"
+      ],
+      "B": [
+        "/a.png",
+        "/b.png",
+        "/logo.svg"
+      ]
+    },
+    "transfers": {
+      "A": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 74,
+          "sha256": "4e82bd2e31be3070e0244a4e468a80f2a2b173cc6813ce4eefe1459f4148962e"
+        }
+      ],
+      "B": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 12926,
+          "sha256": "f05a59831ed4516763dc314aadd9c1f53364f6350a6ea93e5198593fe8444d48"
+        }
+      ]
+    },
+    "logs": [
+      "static_asset_artifact=PASS files=4",
+      "gateway_static_stage=PASS gateway=A files=4 manifest=/tmp/gwdev/live-53tRu9/A/manifests/different.tsv",
+      "gateway_static_delta={\"gateway\":\"A\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":3,\"reusedBytes\":22400,\"added\":0,\"changed\":0,\"lost\":1,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":1,\"rawBytes\":5700,\"compressedBytes\":74,\"uploadedBytes\":74,\"manifestBytes\":398,\"inventoryBytes\":453,\"durationMs\":615,\"savedBytes\":22400,\"savedPercent\":79.72,\"verification\":\"PASS\"}",
+      "gateway_static_stage=PASS gateway=B files=4 manifest=/tmp/gwdev/live-53tRu9/B/manifests/different.tsv",
+      "gateway_static_delta={\"gateway\":\"B\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":1,\"reusedBytes\":5700,\"added\":0,\"changed\":0,\"lost\":3,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":3,\"rawBytes\":22400,\"compressedBytes\":12926,\"uploadedBytes\":12926,\"manifestBytes\":398,\"inventoryBytes\":413,\"durationMs\":633,\"savedBytes\":5700,\"savedPercent\":20.28,\"verification\":\"PASS\"}"
+    ]
+  },
+  {
+    "name": "rehearse",
+    "oldTgzBytesPerGateway": 13810,
+    "expected": {
+      "A": [
+        "/main.js",
+        "/a.png",
+        "/b.png",
+        "/logo.svg"
+      ],
+      "B": [
+        "/main.js",
+        "/a.png",
+        "/b.png",
+        "/logo.svg"
+      ]
+    },
+    "transfers": {
+      "A": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 12983,
+          "sha256": "8922f59ead26d84c56038324827fe913104307d29b5f3b55201605e5d2839494"
+        }
+      ],
+      "B": [
+        {
+          "file": "manifest.tsv",
+          "bytes": 398,
+          "sha256": "6da10bf0a862335417448e303bc8bb154779afd33255f78b7f941943e4653e7f"
+        },
+        {
+          "file": "body.gz",
+          "bytes": 12983,
+          "sha256": "8922f59ead26d84c56038324827fe913104307d29b5f3b55201605e5d2839494"
+        }
+      ]
+    },
+    "logs": [
+      "static_asset_artifact=PASS files=4",
+      "rehearsal_create_validate=PASS gateway=A files=4",
+      "rehearsal_delete_detection=PASS gateway=A",
+      "rehearsal_restore_validate=PASS gateway=A",
+      "gateway_static_route=SKIP gateway=A reason=no-production-root",
+      "gateway_static_http_probe=SKIP gateway=A reason=no-production-root",
+      "gateway_static_rehearsal=PASS gateway=A files=4",
+      "gateway_static_delta={\"gateway\":\"A\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":0,\"reusedBytes\":0,\"added\":4,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":4,\"rawBytes\":28100,\"compressedBytes\":12983,\"uploadedBytes\":12983,\"manifestBytes\":398,\"inventoryBytes\":37,\"durationMs\":824,\"savedBytes\":0,\"savedPercent\":0,\"verification\":\"PASS\"}",
+      "rehearsal_create_validate=PASS gateway=B files=4",
+      "rehearsal_delete_detection=PASS gateway=B",
+      "rehearsal_restore_validate=PASS gateway=B",
+      "gateway_static_route=SKIP gateway=B reason=no-production-root",
+      "gateway_static_http_probe=SKIP gateway=B reason=no-production-root",
+      "gateway_static_rehearsal=PASS gateway=B files=4",
+      "gateway_static_delta={\"gateway\":\"B\",\"candidates\":4,\"candidateBytes\":28100,\"reused\":0,\"reusedBytes\":0,\"added\":4,\"changed\":0,\"lost\":0,\"corrupt\":0,\"conflicts\":0,\"uploadFiles\":4,\"rawBytes\":28100,\"compressedBytes\":12983,\"uploadedBytes\":12983,\"manifestBytes\":398,\"inventoryBytes\":37,\"durationMs\":840,\"savedBytes\":0,\"savedPercent\":0,\"verification\":\"PASS\"}"
+    ]
+  }
+]

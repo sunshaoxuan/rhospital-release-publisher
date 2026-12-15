@@ -465,7 +465,7 @@
       const download=block.querySelector('a');
       if(displayedJobId){download.hidden=false;download.href='/api/jobs/'+encodeURIComponent(displayedJobId)+'?view=step-log&step='+encodeURIComponent(step.key);download.download='release-step.log';}
       const lines=detail.logs?.length?detail.logs:[displayedJobId?'等待执行到此步骤。':'预览尚未执行，没有执行日志。'];
-      for(const line of lines){const li=document.createElement('li');li.textContent=line;block.querySelector('ul').appendChild(li);}item.appendChild(block);
+      for(const line of lines){const li=document.createElement('li');li.textContent=deltaText(line);block.querySelector('ul').appendChild(li);}item.appendChild(block);
     }
     steps.replaceChildren(item);lastDetailMarkup=fingerprint;restoreLogScroll(steps.querySelector('.step-logs'),oldScroll);
   }
@@ -800,13 +800,30 @@
     return '';
   }
 
+  function deltaText(line) {
+    return String(line).replace(/^gateway_static_delta=(.+)$/gm, (raw, json) => {
+      try {
+        const d = JSON.parse(json);
+        const bytes = n => n == null ? '未知' : n.toLocaleString('zh-CN') + ' B';
+        return [
+          `网关 ${d.gateway} · 校验 ${d.verification} · ${d.durationMs} ms`,
+          `候选 ${d.candidates} 项 ${bytes(d.candidateBytes)}，复用 ${d.reused} 项 ${bytes(d.reusedBytes)}`,
+          `新增 ${d.added}，内容变化 ${d.changed}，缺失 ${d.lost}，损坏 ${d.corrupt}，冲突 ${d.conflicts}`,
+          `需上传 ${d.uploadFiles} 项，压缩前 ${bytes(d.rawBytes)}，压缩后 ${bytes(d.compressedBytes)}`,
+          `实传正文 ${bytes(d.uploadedBytes)}，清单 ${bytes(d.manifestBytes)}，查询返回 ${bytes(d.inventoryBytes)}`,
+          `节省原文 ${bytes(d.savedBytes)}（${d.savedPercent == null ? '无比例' : d.savedPercent + '%'}）`
+        ].join(' ｜ ');
+      } catch { return raw; }
+    });
+  }
+
   function renderLogs(result) {
     if(activeView!=='details'||!aggregateLogs.open)return;
     logs.innerHTML = '';
     const lines = Array.isArray(result) ? result : result.logs || [];
     for (const line of lines) {
       const item = document.createElement('li');
-      item.textContent = line;
+      item.textContent = deltaText(line);
       logs.appendChild(item);
     }
     logs.scrollTop = logs.scrollHeight;
@@ -890,6 +907,14 @@
           <div><span>最慢步骤</span><b>${escapeHtml(slowestStepLabel(item.slowestStep))}</b></div>
         </div>
       `;
+      for (const step of item.stepSummary || []) {
+        if (!['stage-game-static-assets', 'rehearse-game-static-assets'].includes(step.key)) continue;
+        for (const match of (step.logs || []).join('\n').matchAll(/^gateway_static_delta=.+$/gm)) {
+          const row = document.createElement('p');
+          row.textContent = deltaText(match[0]);
+          card.appendChild(row);
+        }
+      }
       card.insertAdjacentHTML('beforeend', diagnosticMarkup(item.diagnostics));
       const diagnoseButton = document.createElement('button');
       diagnoseButton.type = 'button';
