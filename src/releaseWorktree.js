@@ -1,11 +1,19 @@
 const fs = require('fs');
 const path = require('path');
-const {spawnSync} = require('child_process');
+const {execFile} = require('child_process');
+
+function runGit(command, args, options) {
+  return new Promise(resolve => {
+    execFile(command, args, options, (error, stdout, stderr) => {
+      resolve({status: error ? error.code : 0, error, stdout, stderr});
+    });
+  });
+}
 
 const JOB_ID_PATTERN = /^[0-9]+-[0-9a-f]+$/;
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 
-function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunner = spawnSync) {
+async function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunner = runGit) {
   const safeJobId = validateJobId(jobId);
   const safeCommit = validateCommit(commit);
   const worktreeParent = path.resolve(publisherRoot, '.release-worktrees');
@@ -18,7 +26,7 @@ function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunn
   }
 
   fs.mkdirSync(worktreeParent, {recursive: true});
-  const result = gitRunner('git', ['worktree', 'add', '--detach', worktreePath, safeCommit], {
+  const result = await gitRunner('git', ['worktree', 'add', '--detach', worktreePath, safeCommit], {
     cwd: path.resolve(sourceRoot),
     encoding: 'utf8',
     windowsHide: true
@@ -30,7 +38,7 @@ function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunn
   return worktreePath;
 }
 
-function removeReleaseWorktree(sourceRoot, publisherRoot, jobId, gitRunner = spawnSync) {
+async function removeReleaseWorktree(sourceRoot, publisherRoot, jobId, gitRunner = runGit) {
   const safeJobId = validateJobId(jobId);
   const worktreeParent = path.resolve(publisherRoot, '.release-worktrees');
   const worktreePath = path.resolve(worktreeParent, safeJobId);
@@ -41,7 +49,7 @@ function removeReleaseWorktree(sourceRoot, publisherRoot, jobId, gitRunner = spa
     return {removed: false, path: worktreePath};
   }
 
-  const result = gitRunner('git', ['worktree', 'remove', '--force', worktreePath], {
+  const result = await gitRunner('git', ['worktree', 'remove', '--force', worktreePath], {
     cwd: path.resolve(sourceRoot),
     encoding: 'utf8',
     windowsHide: true

@@ -454,7 +454,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
   let executionRoot = '';
   let sourceSetupLog = '';
   try {
-    executionRoot = createReleaseWorktree(
+    executionRoot = await createReleaseWorktree(
       projectRoot,
       publisherRepositoryRoot,
       job.id,
@@ -469,6 +469,12 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
     });
     persistJobs();
 
+    if (controller.signal?.aborted) {
+      job.status = 'CANCELLED';
+      job.logs.push('隔离工作树准备期间已取消，未启动计划');
+      job.updatedAt = new Date().toISOString();
+      return;
+    }
     const result = await executePlan(executionRoot, body, process.env, {
       signal: controller.signal,
       onProgress(progress) {
@@ -508,7 +514,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
     try {
     if (executionRoot) {
       try {
-        removeReleaseWorktree(projectRoot, publisherRepositoryRoot, job.id);
+        await removeReleaseWorktree(projectRoot, publisherRepositoryRoot, job.id);
         job.logs = (job.logs || []).concat('隔离发布工作树已清理');
         job.executionProjectRoot = '';
       } catch (cleanupError) {
