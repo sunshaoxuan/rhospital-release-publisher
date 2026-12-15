@@ -34,6 +34,15 @@
       const data=await requestJson('/api/release-status');
       if(requestId!==outcomeRequestId)return;
       if(activeJobId)data.activity={busy:true,jobId:activeJobId};
+      if(data.recovery?.state==='RECOVERED' && recoveryBlocked && !activeJobId){
+        recoveryBlocked=false;
+        ++reviewRevision;
+        recoveryPanel.hidden=true;
+        document.getElementById('flow-title').textContent='发布预览';
+        fields.changeAnalysis.textContent='待核对游戏资材';
+        showExecutionFeedback('已恢复，请刷新页面核对游戏资材');
+        setStatus('独立补验已恢复，等待新计划','success');
+      }
       outcomeData=data;window.ReleaseStatusView.render(outcomePanel,data);linkSupplementalHistory();
     } catch {
       if(requestId!==outcomeRequestId)return;

@@ -204,3 +204,9 @@ stage 和隔离演练使用相同传输实现。SSH 逐端读取历史对象完�
 ### 已切换游戏的末步恢复协议 v1
 
 [恢复声明、签章接口与应用接入规范](../tasks/game-recovery-review.md)定义独立的 game-recovery-declaration/v1 与 game-recovery-reference/v1。仅支持旧静态交付末步。字段可解析仅代表材料可读。真实执行另需原始签章、受信现场采集器、固定旧 Git 输入和独立授权。裁决回执不改变执行 v2 的普通成功状态或历史。下一计划仅接受声明原字节、裁决引用、已恢复基线、最新影响评估和未执行迁移全部匹配的部署。
+
+### 20261215 独立补验裁决的适用边界
+
+本次已切换且仅静态交付末步失败的事故，按用户明确授权使用[手册](../release-plugin-handbook.md)的本机一次性登记，免用上一节的签章、采集和两个恢复 JSON。独立报告须覆盖两网关各 cold、warm、steam，允许 launched 未观测到首层。它仅补足这一步，不能证明完整包装器执行、镜像来源、数据库事务或代替现场门禁。
+
+独立状态 RECOVERED 与原始 RECOVERY_REQUIRED 并存。游戏 master 仍须在 game-execution.json v2 以 baseline.commit 明确指定登记的完整提交，baseline.status 沿用 EXECUTED，completed 各项须有原完成证据或本次末步补验。独立更新 release/release-impact.json，game.json 的 migrations 只按依赖顺序列出相对该基线的全部新增迁移，先核实未执行。禁止改写旧文件和更名复用旧哈希。正式部署首次写前复核并消费一次。无自动选版、重试或降级，其他事故保持原门禁。

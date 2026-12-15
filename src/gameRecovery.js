@@ -3,6 +3,7 @@ const {hash,stable}=require('./changeValidationReceipts');
 const {installationOperationLock}=require('./publisherOperationLock');
 const {readPublisherRepositoryVersion}=require('./publisherVersion');
 const {Block,requireProof,same,fields,valid,id,sha,pending,load,validateReview,validateObservation}=require('./recoveryProtocol');
+const standalone=require('./standaloneReview');
 const runner=require('./recoveryRunner');
 const publisher=path.resolve(__dirname,'..');
 const encode=value=>Buffer.from(stable(value));
@@ -106,11 +107,20 @@ function inspect(root,h,candidate){
  const {d,binding}=material(root,h,candidate);
  return {state:'RECOVERY_REQUIRED',candidate,declaration:d,binding};
 }
+function standaloneStatus(history){
+ const review=standalone.read(standalone.uniquePending(history));
+ if(!review)return null;
+ const {state,baseline,historyId,subject}=review;
+ return {state,baseline,historyId,subject};
+}
 function state(h){
+ const review=standalone.read(h);
+ if(review)return {state:review.state,baseline:review.baseline,historyId:h.id,subject:review.subject};
  const t=trust(h),last=t.events.at(-1);
  return view(last);
 }
 async function action(root,h,candidate,op,subject,progress,refresh){
+ requireProof(!standalone.read(h),'已有独立裁决，请读取状态');
  if(op==='inspect')return inspect(root,h,candidate);
  const t=trust(h),last=t.events.at(-1),p=last?.payload;
  if(op==='status')return view(last);
@@ -174,6 +184,8 @@ function planIdentity(plan){
   docker:config.dockerContext,steps:steps.map(s=>[s.key,s.productionAction,s.timeoutSeconds])});
 }
 function admit(root,h,plan,ticket,phase){
+ const review=standalone.read(h);
+ if(review)return standalone.admit(review,root,h,plan,ticket,phase,planIdentity(plan));
  const {t,p,receipt}=eligible(h,plan.config.execution);
  const {d,binding}=material(root,h,plan.gitCommit);
  for(const m of d.applied){
@@ -209,4 +221,4 @@ function admit(root,h,plan,ticket,phase){
   throw error;
  }
 }
-module.exports={pending,inspect,state,action,eligible,admit,safe,journal,sign,verify,fresh,planIdentity};
+module.exports={pending,standalone,standaloneStatus,inspect,state,action,eligible,admit,safe,journal,sign,verify,fresh,planIdentity};

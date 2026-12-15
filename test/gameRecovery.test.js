@@ -79,8 +79,8 @@ for(const [name,change] of Object.entries(cases))test('v1 blocks '+name,()=>{
   protocol.same(recovery.planIdentity(s.plan),recovery.planIdentity(plan),'计划不符');
  });
 });
-test('isolated signed recovery, real Git inputs, observed subprocess, restart and one-use deployment',async t=>{
- const dir=temp(t),pub=path.join(dir,'publisher'),root=path.join(dir,'game');
+function fixture(t){
+ const dir=temp(t),pub=path.join(dir,'publisher'),root=path.join(dir,'hospital-backend');
  const put=(file,content)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,typeof content==='string'?content:JSON.stringify(content,null,2)+'\n');};
  const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid','-c','core.autocrlf=false',...args],{cwd,encoding:'utf8',stdio:'pipe'}).trim();
  for(const cwd of [pub,root]){fs.mkdirSync(cwd);git(cwd,'init','-b','master');}
@@ -100,6 +100,10 @@ test('isolated signed recovery, real Git inputs, observed subprocess, restart an
  for(const file of example.forbidReapply)put(path.join(root,file),'-- '+file);
  const original=commit(root),h=history({...example.incident,commit:original,publisherCommit});
  const d={...protocol.expected(root,pub,h,publisherCommit),site:structuredClone(example.site),nextSql:example.nextSql};
+ return {put,commit,root,pub,h,d,original,publisherCommit,git};
+}
+test('isolated signed recovery, real Git inputs, observed subprocess, restart and one-use deployment',async t=>{
+ const {put,commit,root,pub,h,d,original}=fixture(t);
  const home=path.join(pub,'.service/recovery-v1'),config={gateways:d.site.gateways.map(id=>({id}))};
  put(path.join(home,'gateways.json'),config);put(path.join(home,'browser-token'),'synthetic');
  Object.assign(d.site,{gatewayConfigSha256:hash(fs.readFileSync(path.join(home,'gateways.json'))),manifestSha256:hash(manifest),
@@ -153,4 +157,100 @@ test('isolated signed recovery, real Git inputs, observed subprocess, restart an
  assert.equal(h.status,'RECOVERY_REQUIRED');
  const event=fs.readdirSync(home).find(n=>n.endsWith('0000000000.json'));
  put(path.join(home,event),{});assert.throws(()=>api.state(h));
+});
+
+test('standalone CLI binds immutable history and raw bytes across worktrees; only declared forward SQL can be consumed',t=>{
+ const {put,commit,root,pub,h,d,original,publisherCommit,git}=fixture(t);
+ const script='// revised host';
+ put(path.join(pub,protocol.hostFiles[0]),script);
+ const browserHostCommit=commit(pub);
+ const dir=path.join(pub,'.service'),file=path.join(pub,'.release-history.json');
+ const runtime=path.join(dir,'releases',browserHostCommit.slice(0,12));
+ git(pub,'worktree','add','--detach',runtime,browserHostCommit);
+ const api=require(path.join(runtime,'src/gameRecovery'));
+ const logs=key=>h.stepSummary.find(s=>s.key===key).logs;
+ logs('apply-database-migrations').unshift(...d.applied.map(m=>'database_migration_applied='+m.path+' sha256='+m.sha256));
+ logs('verify-game-static-assets-predeploy').push('gateway_static_http=PASS gateway=a','gateway_static_http=PASS gateway=b');
+ logs('commit-game-cutover').push('game_cutover_observation=PASS');
+ logs('final-runtime-check').push('rollout_validation=PASS');
+ logs('game-prd2-runtime-contract').push('game_prd2_runtime_contract=PASS stripe_unsigned=400');
+ const reportName='standalone-20261215-1111111111111.json',reportPath=path.join(dir,reportName);
+ const time=n=>new Date(Date.parse('2026-12-15T23:00:00Z')+n*1000).toISOString();
+ const report={game:original,originalPublisher:publisherCommit,browserHostCommit,browserHostSha256:hash(script),
+  started:time(0),ended:time(7),webgl:true,ok:true,marker:'game_static_delivery_validation=PASS probes=6',
+  stages:['vps-220','vmiss-64'].flatMap((gateway,g)=>['cold','warm','steam'].map((pass,i)=>({
+   gateway,pass,start:time(3*g+i+1),durationMs:900,launched:true,firstFloor:false,phase:'launched',
+   assetCount:2,localAssets:2,jsModuleCount:1,badResponseCount:0,missingCacheHeader:0,missBytes:0,
+   networkFailureCount:0,runtimeErrorCount:0,issues:[],errors:[]})))};
+ for(const change of [{pass:'warm'},{gateway:'vmiss-64'},{launched:false},{phase:'loading'},{localAssets:0},
+  {runtimeErrorCount:1},{errors:['error']},{issues:['issue']},{missBytes:1},{missingCacheHeader:1}]){
+  const bad=structuredClone(report);Object.assign(bad.stages[0],change);
+  assert.throws(()=>api.standalone.validateReport(bad,h));
+ }
+ put(reportPath,report);
+ const forum={...h,releaseTarget:'forum',id:'forum'};
+ put(file,[forum,h]);
+ const initial=fs.readFileSync(file);
+ const options={historyId:h.id,historySha256:protocol.historyProof(h).historySha256,jobId:d.incident.jobId,
+  baseline:original,report:reportName,reportSha256:hash(fs.readFileSync(reportPath)),approval:'ACCEPT-20261215-BASELINE'};
+ const run=(changes={})=>JSON.parse(execFileSync(process.execPath,[path.join(runtime,'src/standaloneReview.js'),
+  ...Object.entries({...options,...changes}).flatMap(([key,value])=>['--'+key,value])],{cwd:runtime,stdio:'pipe'}));
+ for(const key of Object.keys(options))assert.throws(()=>run({[key]:key==='report'?'../'+reportName:'wrong'}));
+ assert.throws(()=>run({reportSha256:hash(JSON.stringify(report))}));
+ const lease=acquireOperationLock(path.join(dir,'publisher-operation.lock'),'job');
+ assert.throws(()=>run());lease.release();
+ put(file,[h,{...h,id:'other'}]);assert.throws(()=>run());
+ put(file,[{...h,status:'EXECUTED',id:'new'},h]);assert.throws(()=>run());
+ for(const key of ['final-runtime-check','apply-database-migrations']){
+  const bad=structuredClone(h);bad.stepSummary.find(s=>s.key===key).logs.shift();put(file,[bad]);
+  assert.throws(()=>run({historySha256:protocol.historyProof(bad).historySha256}));
+ }
+ put(file,[forum,h]);
+ put(reportPath,{...report,browserHostSha256:hash('wrong')});
+ assert.throws(()=>run({reportSha256:hash(fs.readFileSync(reportPath))}));
+ put(reportPath,report);
+ assert.equal(run().state,'RECOVERED');
+ assert.throws(()=>run());
+ assert.deepEqual(fs.readFileSync(file),initial);
+ assert.equal(api.state(h).baseline,original);
+ assert.equal(api.standaloneStatus([forum,h]).state,'RECOVERED');
+ assert.equal(api.standaloneStatus([forum]),null);
+ assert.throws(()=>api.standaloneStatus([{...h,id:'later'},h]));
+ fs.appendFileSync(reportPath,' ');assert.throws(()=>api.state(h));put(reportPath,report);
+ const policy=structuredClone(require('../docs/design/game-execution.example.json'));
+ const review=api.standalone.read(h);
+ assert.throws(()=>api.standalone.eligible(review,h,policy));
+ git(root,'remote','add','origin',root);
+ const analyze=()=>require(path.join(runtime,'src/releasePublisherCore')).analyzeReleaseChanges(root,{},{
+  ...process.env,RELEASE_PUBLISHER_HISTORY_FILE:file}).targets.game;
+ put(path.join(root,'release/publisher/game-execution.json'),policy);commit(root);
+ assert.throws(analyze,/已恢复/);
+ policy.baseline.commit=original;
+ assert.throws(()=>api.standalone.eligible(review,h,{...policy,baseline:{...policy.baseline,completed:['unknown']}}));
+ const next='scripts/migration/next.sql';
+ put(path.join(root,'release/publisher/game-execution.json'),policy);
+ function planFor(sql,files){
+  put(path.join(root,next),sql);
+  put(path.join(root,'release/publisher/game.json'),{migrations:files});
+  const c=commit(root);
+  return {gitCommit:c,appTag:'next',includeStackDeploy:true,dryRun:false,steps:[],config:{
+   execution:require('../src/gameExecution').load(root,c),databaseMigrations:files.map(filePath=>({filePath,sha256:hash(sql)})),
+   releaseImpactAssessment:{assessmentId:'fresh'}}};
+ }
+ const admit=(plan,phase='preview',ticket)=>api.admit(root,h,plan,ticket,phase);
+ const old=d.applied[0].path;
+ put(path.join(root,old),'changed');
+ const drift=planFor('new',[next]);assert.throws(()=>admit(drift),/改写/);
+ put(path.join(root,old),'-- '+old);
+ const replay=planFor('-- '+old,[next]);assert.throws(()=>admit(replay),/重放/);
+ const missing=planFor('new',[]);assert.throws(()=>admit(missing),/不完整/);
+ const plan=planFor('new',[next]),ticket=admit(plan);
+ assert.equal(analyze().baselineCommit,original);
+ assert.deepEqual(analyze().changedPaths,[next]);
+ admit(plan,'request',ticket);
+ assert.throws(()=>admit({...plan,appTag:'drift'},'write',ticket));
+ admit(plan,'write',ticket);
+ assert.throws(()=>admit(plan,'write',ticket));
+ assert.equal(api.state(h).state,'RECOVERY_CONSUMED');
+ assert.deepEqual(fs.readFileSync(file),initial);
 });

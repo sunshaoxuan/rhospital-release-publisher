@@ -198,3 +198,17 @@ Meelok 迁离游戏主服后，正式游戏计划只核验游戏所需的资源�
 ### 正式恢复操作
 
 只读刷新和只读差异不生成可执行计划。按[接入规范](tasks/game-recovery-review.md)预装受信材料后，在恢复复核中点击「校验声明」「核对现场并预览」。核对事故、复用键、旧检查器、网关和数据库，导出查看状态与证据中的 record。独立审批人签署 review 后才可点击「按授权执行复核」。观察进度及六段结果。确认 RECOVERY_VERIFIED 后由审批人另签 decide，再点击「按授权完成裁决」。把 RECOVERED 的 record 及 subject 交游戏方，完成第二批声明后刷新页面。正式请求使用预览返回的 recoveryTicket，首次写入前再次核实并一次消费。禁止直接修改历史、信任显示文字、替代检查器或自动补跑。不具备可信采集与授权时保持阻断。
+
+### 20261215 静态交付末步独立补验（仅本次）
+
+PM 正式更新并核对在用发布器版本、空闲状态和用户授权后，在该版本的工作树运行以下 PowerShell 命令。仅填交接核对值。历史摘要沿用 historyProof 对单条记录缩进两格并加末尾 LF 的 SHA-256，任务号取 projectRoot 末段。报告名仅允许安装根 .service 内 standalone-20261215-加十三位时间戳的 .json 文件，摘要取原文件字节。游戏 Git 位于安装根同级 hospital-backend。
+
+~~~powershell
+node .\src\standaloneReview.js --historyId $historyId --historySha256 $historySha256 --jobId $jobId --baseline $baseline --report $reportName --reportSha256 $reportSha256 --approval ACCEPT-20261215-BASELINE
+if ($LASTEXITCODE) { throw '登记失败，核查现有记录与输入，禁止重试发布' }
+Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'} -ContentType application/json -Body '{"op":"status"}'
+~~~
+
+核对 RECOVERED、historyId、baseline 全值和原历史不变，刷新控制台。旧资材仍应拒绝计划。保留原报告和 .service 下独占创建的 accepted-standalone-20261215.json 及首次正式写前追加的 .consumed 文件。依赖安装目录权限保护，损坏或中断须停查，禁止删除重置。无需签章、采集、登录、部署或重跑迁移。此次登记不证明数据库事务或完整镜像来源。
+
+给游戏侧的最简提示：仅更新 master 的 game-execution.json v2 基线至 PM 返回的完整 baseline，保留 EXECUTED 和完成证据，按该基线差异更新 release/release-impact.json 与 game.json 的 migrations，仅列核实未执行的新增 SQL。保持旧 SQL 不变，不加恢复文件，不执行发布。
