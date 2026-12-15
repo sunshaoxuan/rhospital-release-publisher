@@ -1,3 +1,5 @@
+import {createGzip, gunzipSync} from 'node:zlib';
+import {pipeline} from 'node:stream/promises';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -13,8 +15,13 @@ const SAFE_TAG_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
 const SAFE_REHEARSAL_ROOT_PATTERN = /^\/tmp\/rhospital-release-rehearsal(?:\/|$)/;
 const SAFE_GATEWAY_ID_PATTERN = /^[0-9A-Za-z._-]+$/;
 
+function safePath(name) {
+    return typeof name === 'string' && name.startsWith('/') && !name.includes('..') &&
+        !/[\\%?#:\x00-\x1f\x7f]/.test(name) && name.slice(1).split('/').every(part => part && part !== '.');
+}
+
 export function parseManifest(text) {
-    const entries = text.split(/\r?\n/).filter(Boolean).map((line, index) => {
+    const entries = text.replace(/\r?\n$/, '').split(/\r?\n/).map((line, index) => {
         const fields = line.split('\t');
         if (fields.length !== 4) {
             throw new Error(`manifest line ${index + 1} must contain four tab-separated fields`);
@@ -27,10 +34,10 @@ export function parseManifest(text) {
         if (publicHash !== sha256.slice(0, 20)) {
             throw new Error(`manifest line ${index + 1} public hash does not match SHA-256`);
         }
-        if (!Number.isSafeInteger(size) || size < 0) {
+        if (!/^(0|[1-9][0-9]*)$/.test(sizeText) || !Number.isSafeInteger(size)) {
             throw new Error(`manifest line ${index + 1} contains an invalid size`);
         }
-        if (!publicPath.startsWith('/') || publicPath.includes('..') || publicPath.includes('\\')) {
+        if (!safePath(publicPath)) {
             throw new Error(`manifest line ${index + 1} contains an unsafe public path`);
         }
         return { publicHash, sha256, size, publicPath };
@@ -40,7 +47,7 @@ export function parseManifest(text) {
     }
     const keys = new Set();
     for (const entry of entries) {
-        const key = `${entry.publicHash}\t${entry.publicPath}`;
+        const key = entry.publicPath;
         if (keys.has(key)) {
             throw new Error(`duplicate static asset manifest entry: ${key}`);
         }
@@ -54,12 +61,19 @@ export function objectRelativePath(entry) {
 }
 
 export function validateArtifact(artifactRoot) {
+    artifactRoot = path.resolve(artifactRoot);
     const manifestPath = path.join(artifactRoot, 'manifest.tsv');
-    const entries = parseManifest(fs.readFileSync(manifestPath, 'utf8'));
+    if (!fs.lstatSync(artifactRoot).isDirectory()) throw Error('unsafe artifact root');
+    const manifest = fs.lstatSync(manifestPath);
+    if (!manifest.isFile() || manifest.nlink !== 1 || manifest.size > limit) throw Error('unsafe manifest');
+    const entries = parseManifest(new TextDecoder('utf8', {fatal: true, ignoreBOM: true}).decode(fs.readFileSync(manifestPath)));
     for (const entry of entries) {
         const filePath = path.join(artifactRoot, objectRelativePath(entry));
-        const stat = fs.statSync(filePath);
-        if (!stat.isFile() || stat.size !== entry.size) {
+        for (let dir = path.dirname(filePath); dir !== path.resolve(artifactRoot); dir = path.dirname(dir)) {
+            if (!fs.lstatSync(dir).isDirectory()) throw Error('unsafe artifact directory');
+        }
+        const stat = fs.lstatSync(filePath);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size !== entry.size) {
             throw new Error(`static asset size mismatch: ${entry.publicPath}`);
         }
         const sha256 = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -73,10 +87,11 @@ export function validateArtifact(artifactRoot) {
 function run(command, args, options = {}) {
     const result = spawnSync(command, args, {
         encoding: 'utf8',
-        windowsHide: true,
+        windowsHide: true, maxBuffer: limit,
         stdio: options.input === undefined ? ['ignore', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
         input: options.input
     });
+    if (result.error) throw result.error;
     if (result.status !== 0) {
         throw new Error(`${command} failed: ${(result.stderr || result.stdout || '').trim()}`);
     }
@@ -111,58 +126,149 @@ function scpArgs(gateway) {
     return args;
 }
 
-function stageGateway(gateway, archivePath, appTag) {
-    const remoteArchive = `/tmp/rhospital-assets-${appTag}-${process.pid}.tgz`;
-    run('scp', [
-        ...scpArgs(gateway),
-        archivePath,
-        `${gateway.username}@${gateway.host}:${remoteArchive}`
-    ]);
-    const script = String.raw`set -eu
-root="$1"
-tag="$2"
-archive="$3"
-case "$root" in /*) ;; *) echo "unsafe asset root" >&2; exit 1;; esac
-case "$tag" in *[!0-9A-Za-z._-]*|'') echo "unsafe release tag" >&2; exit 1;; esac
-incoming="$root/.incoming/$tag-$$"
-cleanup() { rm -rf "$incoming"; rm -f "$archive"; }
-trap cleanup EXIT
-mkdir -p "$incoming" "$root/objects" "$root/manifests"
-tar -xzf "$archive" -C "$incoming"
-test -s "$incoming/manifest.tsv"
-count=0
-tab="$(printf '\t')"
-while IFS="$tab" read -r public_hash full_hash size public_path; do
-  case "$public_hash" in *[!0-9a-f]*|'') echo "invalid public hash" >&2; exit 1;; esac
-  test "$(printf '%s' "$public_hash" | wc -c | tr -d ' ')" -eq 20
-  case "$full_hash" in *[!0-9a-f]*|'') echo "invalid SHA-256" >&2; exit 1;; esac
-  test "$(printf '%s' "$full_hash" | wc -c | tr -d ' ')" -eq 64
-  test "$public_hash" = "$(printf '%s' "$full_hash" | cut -c1-20)"
-  case "$public_path" in /*) ;; *) echo "invalid public path" >&2; exit 1;; esac
-  case "$public_path" in *..*|*\\*) echo "unsafe public path" >&2; exit 1;; esac
-  source_file="$incoming/objects/$public_hash/assets$public_path"
-  test -f "$source_file"
-  test "$(wc -c < "$source_file" | tr -d ' ')" = "$size"
-  test "$(sha256sum "$source_file" | awk '{print $1}')" = "$full_hash"
-  destination="$root/objects/$public_hash/assets$public_path"
-  if test -e "$destination"; then
-    cmp -s "$source_file" "$destination"
-  else
-    install -D -m 0644 "$source_file" "$destination"
-  fi
-  count=$((count + 1))
-done < "$incoming/manifest.tsv"
-test "$count" -gt 0
-install -m 0644 "$incoming/manifest.tsv" "$root/manifests/$tag.tsv.tmp"
-mv -f "$root/manifests/$tag.tsv.tmp" "$root/manifests/$tag.tsv"
-echo "gateway_static_stage=PASS gateway=${gateway.id} files=$count manifest=$root/manifests/$tag.tsv"
-`;
-    const output = run('ssh', [
-        ...sshArgs(gateway),
-        'bash', '-s', '--', gateway.remoteAssetRoot, appTag, remoteArchive
-    ], { input: script });
-    for (const line of output.split(/\r?\n/).filter(Boolean)) {
-        console.log(line);
+const limit = 64 * 1024 * 1024;
+const hash = data => crypto.createHash('sha256').update(data).digest('hex');
+
+function remote(send, gateway, request) {
+    const code = fs.readFileSync(new URL('./gateway-delta.py', import.meta.url), 'utf8');
+    const payload = Buffer.from(JSON.stringify(request)).toString('base64');
+    return send('ssh', [...sshArgs(gateway), 'python3', '-I', '-'], {
+        input: code + "\nmain(json.loads(base64.b64decode('" + payload + "')))\n"
+    });
+}
+
+function planDelta(entries, output, stats) {
+    const compressed = Buffer.from(output, 'base64');
+    if (compressed.toString('base64') !== output) throw Error('invalid inventory encoding');
+    stats.inventoryBytes = Buffer.byteLength(output) + 1;
+    const inventory = JSON.parse(gunzipSync(compressed, {maxOutputLength: limit}));
+    if (!Array.isArray(inventory) || inventory.length !== 2) throw Error('invalid inventory');
+    const [latest, objects] = inventory;
+    if (!latest || typeof latest !== 'object' || Array.isArray(latest) || !Array.isArray(objects))
+        throw Error('invalid inventory shape');
+    const actual = new Map(), sources = new Map(), missing = new Map(), reuse = new Map();
+    for (const [name, value] of Object.entries(latest)) {
+        if (!Array.isArray(value) || value.length !== 2 || !safePath(name) ||
+            !SHA256_PATTERN.test(value[0]) || !Number.isSafeInteger(value[1]) || value[1] < 0)
+            throw Error('invalid history');
+    }
+    for (const row of objects) {
+        const [prefix, name, sha, size] = row;
+        if (!Array.isArray(row) || row.length !== 4 || !HASH_PATTERN.test(prefix) || !safePath(name) ||
+            !SHA256_PATTERN.test(sha) || !Number.isSafeInteger(size) || size < 0 || actual.has(prefix + name))
+            throw Error('invalid object inventory');
+        actual.set(prefix + name, {sha, size});
+        if (sha.startsWith(prefix)) sources.set(sha, {name, size});
+        else stats.corrupt++;
+    }
+    const conflicts = [];
+    for (const {publicHash, publicPath: name, sha256: sha, size} of entries) {
+        const previous = latest[name], existing = actual.get(publicHash + name);
+        if (!previous) stats.added++;
+        else if (previous[0] !== sha) stats.changed++;
+        else if (!existing) stats.lost++;
+        if (existing && (existing.sha !== sha || existing.size !== size)) {
+            conflicts.push(name);
+            continue;
+        }
+        const source = sources.get(sha);
+        if (source && source.size !== size) throw Error('inventory size conflict');
+        if (source || missing.has(sha)) {
+            stats.reused++;
+            stats.reusedBytes += size;
+            if (source && !existing) reuse.set(sha, source.name);
+        } else {
+            missing.set(sha, name);
+            stats.rawBytes += size;
+        }
+    }
+    stats.uploadFiles = missing.size;
+    stats.conflicts = conflicts.length;
+    if (conflicts.length) throw Error('immutable conflict: ' + conflicts.slice(0, 5).join(', '));
+    return {missing, reuse: Object.fromEntries(reuse)};
+}
+
+async function pack(file, root, entries, missing) {
+    const seen = new Set();
+    async function* bodies() {
+        for (const entry of entries) {
+            if (!missing.has(entry.sha256) || seen.has(entry.sha256)) continue;
+            seen.add(entry.sha256);
+            yield* fs.createReadStream(path.join(root, objectRelativePath(entry)));
+        }
+    }
+    const digest = crypto.createHash('sha256');
+    const gzip = createGzip();
+    gzip.on('data', chunk => digest.update(chunk));
+    await pipeline(bodies(), gzip, fs.createWriteStream(file, {flags: 'wx'}));
+    return digest.digest('hex');
+}
+
+export async function stageGateways(gateways, artifact, tag, send = run, log = console.log, runId = '') {
+    validateGatewayList(gateways);
+    if (!SAFE_TAG_PATTERN.test(tag)) throw Error('unsafe tag');
+    if (runId && (!/^rehearsal-[0-9a-f-]+$/.test(runId) ||
+        gateways.some(g => !SAFE_REHEARSAL_ROOT_PATTERN.test(g.remoteAssetRoot)))) throw Error('unsafe rehearsal');
+    const entries = validateArtifact(artifact);
+    log(`static_asset_artifact=PASS files=${entries.length}`);
+    const manifest = path.join(artifact, 'manifest.tsv');
+    const manifestHash = hash(fs.readFileSync(manifest));
+    const candidateBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+    const plans = [];
+    function report(stats, start, result) {
+        stats.savedBytes = result === 'PASS' ? candidateBytes - stats.rawBytes : null;
+        stats.savedPercent = result === 'PASS' && candidateBytes ? +(100 * stats.savedBytes / candidateBytes).toFixed(2) : null;
+        stats.durationMs += Date.now() - start;
+        stats.verification = result;
+        log('gateway_static_delta=' + JSON.stringify(stats));
+    }
+    // Complete both independent reads before the first transfer.
+    for (const gateway of gateways) {
+        const start = Date.now();
+        const root = runId ? [gateway.remoteAssetRoot, runId, gateway.id].join('/') : gateway.remoteAssetRoot;
+        const request = {root, tag, action: 'inventory'};
+        const stats = {gateway: gateway.id, candidates: entries.length, candidateBytes, reused: 0,
+            reusedBytes: 0, added: 0, changed: 0, lost: 0, corrupt: 0, conflicts: 0, uploadFiles: 0,
+            rawBytes: 0, compressedBytes: 0, uploadedBytes: 0, manifestBytes: 0, inventoryBytes: 0, durationMs: 0};
+        try {
+            const delta = planDelta(entries, remote(send, gateway, request), stats);
+            stats.durationMs = Date.now() - start;
+            plans.push({gateway, request, stats, ...delta});
+        } catch (error) {
+            report(stats, start, 'FAIL');
+            throw Error(gateway.id + ': ' + error.message);
+        }
+    }
+    for (const {gateway, request, stats, missing, reuse} of plans) {
+        const start = Date.now();
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asset-delta-'));
+        try {
+            const file = path.join(tmp, 'body.gz');
+            const packageHash = missing.size ? await pack(file, artifact, entries, missing) : null;
+            if (missing.size) stats.compressedBytes = fs.statSync(file).size;
+            const work = remote(send, gateway, {...request, action: 'prepare'});
+            if (path.posix.dirname(work) !== request.root || !/^\.delta-[a-z0-9_]+$/.test(path.posix.basename(work)))
+                throw Error('unsafe remote workspace');
+            function upload(source, key) {
+                stats[key] = null; // Partial SCP failures have no trustworthy byte count.
+                send('scp', [...scpArgs(gateway), source, gateway.username + '@' + gateway.host + ':' + work + '/']);
+                stats[key] = fs.statSync(source).size;
+            }
+            upload(manifest, 'manifestBytes');
+            if (missing.size) upload(file, 'uploadedBytes');
+            const result = remote(send, gateway, {...request, action: 'install', work, manifest: manifestHash,
+                package: packageHash, missing: [...missing.keys()], reuse});
+            if (result !== 'verified ' + entries.length + ' ' + manifestHash) throw Error('missing verification receipt');
+            if (runId) rehearseGateway(gateway, tag, runId, send, log);
+            else log('gateway_static_stage=PASS gateway=' + gateway.id + ' files=' + entries.length +
+                     ' manifest=' + request.root + '/manifests/' + tag + '.tsv');
+            report(stats, start, 'PASS');
+        } catch (error) {
+            report(stats, start, 'FAIL');
+            throw Error(gateway.id + ': ' + error.message);
+        } finally {
+            fs.rmSync(tmp, {recursive: true, force: true});
+        }
     }
 }
 
@@ -170,7 +276,6 @@ export function buildRehearsalRemoteScript() {
     return String.raw`set -eu
 base="$1"
 tag="$2"
-archive="$3"
 run_id="$4"
 gateway_id="$5"
 production_root="$6"
@@ -197,8 +302,8 @@ case "$domain" in
 esac
 run_root="$base/$run_id"
 root="$run_root/$gateway_id"
-incoming="$root/.incoming"
-cleanup() { rm -rf "$run_root"; rm -f "$archive"; rmdir "$base" 2>/dev/null || true; }
+incoming="$root"
+cleanup() { rm -rf "$run_root"; rmdir "$base" 2>/dev/null || true; }
 trap cleanup EXIT
 
 check_loaded_route() {
@@ -272,16 +377,14 @@ EOF
   echo "gateway_static_http_probe=PASS gateway=$gateway_id url=$probe_url"
 }
 
-mkdir -p "$incoming" "$root/objects" "$root/manifests"
-tar -xzf "$archive" -C "$incoming"
-test -s "$incoming/manifest.tsv"
+sed 's/\r$//' "$root/manifests/$tag.tsv" > "$incoming/manifest.tsv"
+if test -n "$(tail -c1 "$incoming/manifest.tsv")"; then printf '\n' >> "$incoming/manifest.tsv"; fi
 tab="$(printf '\t')"
 validate_objects() {
   count=0
   while IFS="$tab" read -r public_hash full_hash size public_path; do
-    source_file="$incoming/objects/$public_hash/assets$public_path"
     destination="$root/objects/$public_hash/assets$public_path"
-    if ! test -f "$source_file" || ! test -f "$destination"; then
+    if ! test -f "$destination"; then
       return 1
     fi
     if ! test "$(wc -c < "$destination" | tr -d ' ')" = "$size"; then
@@ -294,25 +397,6 @@ validate_objects() {
   done < "$incoming/manifest.tsv"
   test "$count" -gt 0
 }
-count=0
-while IFS="$tab" read -r public_hash full_hash size public_path; do
-  case "$public_hash" in *[!0-9a-f]*|'') echo "invalid public hash" >&2; exit 1;; esac
-  test "$(printf '%s' "$public_hash" | wc -c | tr -d ' ')" -eq 20
-  case "$full_hash" in *[!0-9a-f]*|'') echo "invalid SHA-256" >&2; exit 1;; esac
-  test "$(printf '%s' "$full_hash" | wc -c | tr -d ' ')" -eq 64
-  test "$public_hash" = "$(printf '%s' "$full_hash" | cut -c1-20)"
-  case "$public_path" in /*) ;; *) echo "invalid public path" >&2; exit 1;; esac
-  case "$public_path" in *..*|*\\*) echo "unsafe public path" >&2; exit 1;; esac
-  source_file="$incoming/objects/$public_hash/assets$public_path"
-  destination="$root/objects/$public_hash/assets$public_path"
-  test -f "$source_file"
-  test "$(wc -c < "$source_file" | tr -d ' ')" = "$size"
-  test "$(sha256sum "$source_file" | awk '{print $1}')" = "$full_hash"
-  install -D -m 0644 "$source_file" "$destination"
-  count=$((count + 1))
-done < "$incoming/manifest.tsv"
-test "$count" -gt 0
-install -m 0644 "$incoming/manifest.tsv" "$root/manifests/$tag.tsv"
 validate_objects
 echo "rehearsal_create_validate=PASS gateway=$gateway_id files=$count"
 first_line="$(sed -n '1p' "$incoming/manifest.tsv")"
@@ -320,19 +404,19 @@ IFS="$tab" read -r first_public_hash first_full_hash first_size first_public_pat
 $first_line
 EOF
 first_destination="$root/objects/$first_public_hash/assets$first_public_path"
+cp "$first_destination" "$root/saved"
 rm -f "$first_destination"
 if validate_objects; then
   echo "rehearsal_delete_detection=FAIL gateway=$gateway_id" >&2
   exit 1
 fi
 echo "rehearsal_delete_detection=PASS gateway=$gateway_id"
-install -D -m 0644 "$incoming/objects/$first_public_hash/assets$first_public_path" "$first_destination"
+install -D -m 0644 "$root/saved" "$first_destination"
 validate_objects
 echo "rehearsal_restore_validate=PASS gateway=$gateway_id"
 check_loaded_route
 trap - EXIT
 rm -rf "$run_root"
-rm -f "$archive"
 test ! -e "$run_root"
 rmdir "$base" 2>/dev/null || true
 test ! -e "$base"
@@ -340,21 +424,12 @@ echo "gateway_static_rehearsal=PASS gateway=$gateway_id files=$count"
 `;
 }
 
-function rehearseGateway(gateway, archivePath, appTag, runId) {
-    const remoteArchive = `/tmp/rhospital-assets-rehearsal-${appTag}-${process.pid}.tgz`;
-    run('scp', [
-        ...scpArgs(gateway),
-        archivePath,
-        `${gateway.username}@${gateway.host}:${remoteArchive}`
-    ]);
-    const output = run('ssh', [
-        ...sshArgs(gateway),
-        'bash', '-s', '--', gateway.remoteAssetRoot, appTag, remoteArchive, runId, gateway.id,
-        gateway.productionAssetRoot || '', gateway.domain
+function rehearseGateway(gateway, appTag, runId, send, log) {
+    const output = send('ssh', [
+        ...sshArgs(gateway), 'bash', '-s', '--', gateway.remoteAssetRoot, appTag, 'delta', runId,
+        gateway.id, gateway.productionAssetRoot || "''", gateway.domain
     ], { input: buildRehearsalRemoteScript() });
-    for (const line of output.split(/\r?\n/).filter(Boolean)) {
-        console.log(line);
-    }
+    for (const line of output.split(/\r?\n/).filter(Boolean)) log(line);
 }
 
 export function validateAssetContentType(publicPath, contentType) {
@@ -477,6 +552,15 @@ function validateGatewayList(gateways) {
             }
         }
     }
+    for (const g of gateways) {
+        if (![g.id, g.host, g.username, g.domain].every(x => typeof x === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(x))
+            || !/^\d{1,5}$/.test(String(g.port ?? 22))
+            || ![g.remoteAssetRoot, g.productionAssetRoot ?? '/unused'].every(x =>
+                typeof x === 'string' && /^(\/[A-Za-z0-9_.-]+)+$/.test(x) && safePath(x)))
+            throw Error('unsafe gateway configuration');
+    }
+    if (gateways[0].id === gateways[1].id || gatewayHostPort(gateways[0]) === gatewayHostPort(gateways[1]))
+        throw Error('duplicate gateway');
     return gateways;
 }
 
@@ -594,8 +678,9 @@ async function main() {
         const artifactRoot = path.join(workRoot, 'artifact');
         fs.mkdirSync(artifactRoot);
         extractArtifact(args.image, artifactRoot, args['docker-context'] || '');
-        const entries = validateArtifact(artifactRoot);
-        console.log(`static_asset_artifact=PASS files=${entries.length}`);
+        const distributing = ['stage', 'rehearse'].includes(args.mode);
+        const entries = distributing ? null : validateArtifact(artifactRoot);
+        if (entries) console.log(`static_asset_artifact=PASS files=${entries.length}`);
         const configPath = path.resolve(args.config || 'release/game-static-gateways.json');
         const gateways = loadConfig(configPath, {
             rehearsal: args.mode === 'rehearse',
@@ -605,19 +690,9 @@ async function main() {
         if (args.mode === 'validate') {
             return;
         }
-        if (args.mode === 'stage' || args.mode === 'rehearse') {
-            const archivePath = path.join(workRoot, `rhospital-assets-${args['app-tag']}.tgz`);
-            run('tar', ['-czf', archivePath, '-C', artifactRoot, '.']);
-            if (args.mode === 'stage') {
-                for (const gateway of gateways) {
-                    stageGateway(gateway, archivePath, args['app-tag']);
-                }
-            } else {
-                const runId = `rehearsal-${Date.now()}-${process.pid}`;
-                for (const gateway of gateways) {
-                    rehearseGateway(gateway, archivePath, args['app-tag'], runId);
-                }
-            }
+        if (distributing) {
+            await stageGateways(gateways, artifactRoot, args['app-tag'], run, console.log,
+                args.mode === 'rehearse' ? 'rehearsal-' + crypto.randomUUID() : '');
         } else {
             await verifyGateways(gateways, entries);
         }

@@ -536,3 +536,19 @@ test('unavailable plan errors end loading while active job details remain visibl
  context.currentPlan={};context.setStatus('job failure','error');assert.equal(messages.length,1);
  context.currentPlan=null;context.activeJobId='active';context.setStatus('network unavailable','error');assert.equal(messages.length,1);
 });
+
+test('stage receipt survives formal step logs and retained history with independent gateway bytes',()=>{
+ const {buildHistoryEntry}=require('../src/releasePublisherCore');
+ const format=vm.runInNewContext('('+appSource().match(/function deltaText[\s\S]*?\n  }/)[0]+')');
+ const logs=['A','B'].map((gateway,i)=>'gateway_static_delta='+JSON.stringify({
+   gateway,verification:'PASS',candidates:1,candidateBytes:10,reused:1-i,reusedBytes:i?0:10,
+   added:0,changed:0,lost:i,corrupt:0,conflicts:0,uploadFiles:i,rawBytes:i*10,compressedBytes:i*20,
+   uploadedBytes:i*20,manifestBytes:100,inventoryBytes:30,savedBytes:i?0:10,savedPercent:i?0:100,durationMs:8
+ }));
+ const step={key:'stage-game-static-assets',title:'stage',logs,status:'done'};
+ const plan={config:{},appTag:'fixture',steps:[step]};
+ const history=buildHistoryEntry('PASS',plan,logs,[step.key]);
+ assert.deepEqual(history.stepSummary[0].logs,plan.steps[0].logs);
+ assert.match(format(logs.join('\n')), /网关 A.*实传正文 0 B.*100%\）\n网关 B.*实传正文 20 B/);
+ assert.equal(format('gateway_static_delta=broken'),'gateway_static_delta=broken');
+});

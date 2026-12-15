@@ -139,3 +139,139 @@ test('route preflight validates TLS options, HTTP status, LOCAL, gate-object, MI
   await verifyGatewayRoutes(pair, '/sw.js', () => entry);
   assert.deepEqual(calls.map(call => call.host), pair.map(target => target.host));
 });
+
+test('delta rejects bad rows, forged bytes and linked candidate paths before SSH', async t => {
+  const {parseManifest,validateArtifact,stageGateways}=await import('../scripts/game-static-assets.mjs');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'invalid-delta-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const good=row('/x','a');
+  for(const name of ['//x','/./x','/x/../y','/%2e%2e/x','/x?y','/x\\z','/x\0'])
+    assert.throws(()=>parseManifest(row(name,'a')),/unsafe/);
+  for(const invalid of [good+'\n'+good,good+'\n'+row('/x','b'),good.replace('\t1\t','\t1e0\t'),good+'\textra'])
+    assert.throws(()=>parseManifest(invalid));
+  fs.writeFileSync(path.join(root,'manifest.tsv'),good);
+  const folder=path.join(root,'objects',good.slice(0,20),'assets');
+  fs.mkdirSync(folder,{recursive:true});
+  fs.writeFileSync(path.join(folder,'x'),'b');
+  let calls=0;
+  await assert.rejects(stageGateways(pair,root,'v1',()=>calls++),/hash mismatch/);
+  assert.equal(calls,0);
+  fs.renameSync(folder,folder+'-original');
+  fs.symlinkSync(folder+'-original',folder,'junction');
+  assert.throws(()=>validateArtifact(root),/unsafe/);
+});
+
+test('independent gateway transfers verify received gzip bytes, immutable history and manual resubmission',async t=>{
+  const {stageGateways}=await import('../scripts/game-static-assets.mjs');
+  const {spawnSync}=require('node:child_process');
+  const {gunzipSync}=require('node:zlib');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'delta-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const gateways=pair.map((g,i)=>({...g,remoteAssetRoot:'/isolated/'+i}));
+  const folder=i=>path.join(root,'isolated',String(i));
+  const obj=(i,name,body)=>path.join(folder(i),'objects',row(name,body).slice(0,20),'assets',name);
+  const artifact=path.join(root,'artifact');
+  const manifest=path.join(artifact,'manifest.tsv');
+  let fault='',received,logs;
+  function transport(tool,args,options){
+    if(tool==='ssh'){
+      const input=options.input;
+      const request=JSON.parse(Buffer.from(input.match(/main\(json.loads\(base64.b64decode\('([^']+)'/)[1],'base64'));
+      if(fault==='read'&&request.action==='inventory'&&request.root.endsWith('/1'))return 'broken';
+      // Translate only the virtual remote root. Execute the actual worker in a temporary directory.
+      const prefix=request.root;
+      request.root=path.join(root,prefix);
+      if(request.work)request.work=path.join(root,request.work);
+      // Model POSIX UID and no-follow timestamp operations only in this private Windows fixture.
+      const caller=process.platform==='win32'?`
+os.geteuid = lambda: Path(tempfile.gettempdir()).stat().st_uid
+if os.utime not in os.supports_follow_symlinks:
+    native_utime = os.utime
+    def fixture_utime(file, *, follow_symlinks):
+        require(follow_symlinks is False, 'must refuse links')
+        regular(file)
+        native_utime(file)
+    os.utime = fixture_utime
+`:'';
+      const result=spawnSync(process.platform==='win32'?'python':'python3',['-I','-'],{
+        input:input.slice(0,input.lastIndexOf('\nmain('))+'\n'+caller+'main(json.loads('+JSON.stringify(JSON.stringify(request))+'))\n',
+        encoding:'utf8'
+      });
+      if(result.status!==0)throw Error(result.error?.message||result.stderr);
+      if(request.action==='prepare')return prefix+'/'+path.basename(result.stdout.trim());
+      if(fault==='receipt'&&request.action==='install')return 'verified';
+      return result.stdout.trim();
+    }
+    assert.equal(tool,'scp');
+    const file=args.at(-2),remote=args.at(-1).split(':').at(-1);
+    const dest=path.join(root,remote,path.basename(file));
+    fs.copyFileSync(file,dest);
+    const bytes=fs.readFileSync(dest), i=Number(remote.split('/')[2]);
+    if(file.endsWith('manifest.tsv'))assert.deepEqual(bytes,fs.readFileSync(manifest));
+    else {
+      received[i].push(gunzipSync(bytes).toString());
+      if(fault==='package')fs.appendFileSync(dest,'tamper');
+      if(fault==='interrupt')throw Error('connection interrupted');
+    }
+  }
+  const files={'/x.js':'aaa','/a.png':'b','/b.png':'cc','/c.png':'ddd','/copy':'b'};
+  async function stage(tag,a,b){
+    received=[[],[]];logs=[];
+    const rows=[];
+    for(const [name,body] of Object.entries(files)){
+      const line=row(name,body),file=path.join(artifact,'objects',line.slice(0,20),'assets',name);
+      fs.mkdirSync(path.dirname(file),{recursive:true});
+      fs.writeFileSync(file,body);
+      rows.push(line);
+    }
+    fs.writeFileSync(manifest,rows.join('\n')+'\n');
+    await stageGateways(gateways,artifact,tag,transport,line=>logs.push(line));
+    assert.deepEqual(received,[a,b].map(x=>x?[x]:[]));
+    for(const i of [0,1]){
+      assert.deepEqual(fs.readFileSync(path.join(folder(i),'manifests',tag+'.tsv')),fs.readFileSync(manifest));
+      for(const [name,body] of Object.entries(files))assert.equal(fs.readFileSync(obj(i,name,body),'utf8'),body);
+    }
+    return logs.filter(l=>l.startsWith('gateway_static_delta=')).map(l=>JSON.parse(l.split('=')[1]));
+  }
+  fault='read';
+  await assert.rejects(stage('bad'),/invalid inventory/);
+  assert(!fs.existsSync(folder(0)));
+  fault='';
+  await stage('v1','aaabccddd','aaabccddd');
+  await stage('same','','');
+  files['/x.js']='zzz';
+  assert.equal((await stage('v2','zzz','zzz'))[0].changed,1);
+  files['/new.png']='image';
+  await stage('v3','image','image');
+  for(const key of ['/x.js','/b.png','/c.png'])fs.unlinkSync(obj(1,key,files[key]));
+  assert.equal((await stage('repair','','zzzccddd'))[1].lost,3);
+  fs.unlinkSync(obj(0,'/new.png','image'));
+  fs.unlinkSync(obj(1,'/b.png','cc'));
+  await stage('split','image','cc');
+  delete files['/new.png'];
+  files['/renamed']='image';
+  await stage('rename','','');
+  assert(fs.existsSync(obj(1,'/new.png','image')));
+  delete files['/renamed'];
+  files['/x.js']='aaa';
+  await stage('v1','','');
+  files['/extra']='later';
+  fault='package';
+  await assert.rejects(stage('v4'),/package SHA256/);
+  assert(!fs.existsSync(path.join(folder(0),'manifests/v4.tsv')));
+  fault='interrupt';
+  await assert.rejects(stage('v4'),/interrupted/);
+  fault='receipt';
+  await assert.rejects(stage('v4'),/missing verification receipt/);
+  fault='';
+  await stage('v4','','later');
+  const broken=obj(1,'/x.js','aaa');
+  fs.writeFileSync(broken,'bad');
+  await assert.rejects(stage('v5'),/immutable conflict/);
+  assert.deepEqual(received,[[],[]]);
+  assert.equal(fs.readFileSync(broken,'utf8'),'bad');
+  assert(!fs.existsSync(path.join(folder(0),'manifests/v5.tsv')));
+  fs.unlinkSync(broken);
+  fs.linkSync(obj(1,'/a.png','b'),broken);
+  await assert.rejects(stage('v5'),/unsafe file/);
+});
