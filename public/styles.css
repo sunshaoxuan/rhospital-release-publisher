@@ -1110,6 +1110,21 @@ button.danger {
 .flow-copy { min-width: 0; }
 .flow-copy p { overflow-wrap: anywhere; }
 .overview-grid .flow-head { align-items: start; flex-wrap: wrap; gap: 14px; }
+.preview-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; width: 100%; }
+#preview-progress:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+}
+#preview-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#preview-progress.error { color: #9f1d12; }
+#preview-progress.error .loading-spinner { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  #preview-progress .loading-spinner { animation: none; }
+}
 .overview-grid .plan-image-summary { text-align: left; width: 100%; }
 .overview-grid .image-summary-row { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: 8px; }
 .overview-grid .image-summary-row > span { margin: 0; }
