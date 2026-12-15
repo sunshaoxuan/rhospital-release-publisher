@@ -110,6 +110,9 @@
   let activeJobTimer = null;
   let activeJobId = '';
   let executionSubmitting = false;
+  let previewInputs = '';
+  const feedback = document.getElementById('execution-feedback');
+  const selectPreview = document.getElementById('select-preview-commit');
   let activeJobCutoverRefreshed = false;
   let appTagEdited = false;
   let activeView='overview', currentPlan=null, displayedJobId='', selectedStepKey='', selectedDetail=null;
@@ -135,6 +138,7 @@
     status.textContent = message || '';
     status.className = `status ${kind || ''}`.trim();
     if(kind==='error'&&!currentPlan&&!activeJobId){
+      showExecutionFeedback(message, true);
       setStaticValue(fields.targetImageFlow,'计划未就绪',true);setStaticValue(fields.targetImage,'计划未就绪',true);
       renderPlanError(message);
     }
@@ -1094,7 +1098,53 @@
     linkSupplementalHistory();
   }
 
-  function invalidatePlanRequest(){++planRequestId;planFlight?.controller.abort();planFlight=null;}
+  function showExecutionFeedback(message, error = false) {
+    feedback.textContent = message;
+    feedback.classList.toggle('error', error);
+    selectPreview.hidden = true;
+  }
+
+  function formalGame(request) {
+    return request.releaseTarget === 'game' && request.dryRun === false;
+  }
+
+  function checkExecutionPreview(request) {
+    if (!formalGame(request)) return true;
+    const button = document.getElementById('execute-btn');
+    button.disabled = true;
+    const sha = currentPlan?.gitCommit;
+    if (previewInputs !== JSON.stringify(request) || !currentPlan?.previewId ||
+        currentPlan.dryRun !== false || currentPlan.releaseTarget !== 'game' ||
+        !/^[a-f0-9]{40}$/.test(sha) || currentPlan.changeAnalysis?.targetCommit !== sha) {
+      showExecutionFeedback('尚未提交。请等待正式计划生成，或刷新后核对提交。', true);
+      return false;
+    }
+    if (request.gitCommit !== sha) {
+      const available = request.gitCommit === 'latest' && gitCommits.some(item => item.hash === sha);
+      showExecutionFeedback(available
+        ? '尚未执行。正式发布需明确选择本次预览的 master 提交。选择后请核对计划，再点执行流程。'
+        : '尚未执行。提交列表与预览不一致，请刷新提交列表。', true);
+      if (available) {
+        selectPreview.textContent = '选择预览提交 ' + sha.slice(0, 12);
+        selectPreview.title = sha;
+        selectPreview.hidden = false;
+      }
+      return false;
+    }
+    showExecutionFeedback('正式计划已就绪 · ' + sha.slice(0, 12) + ' · ' + currentPlan.imageTag);
+    button.disabled = false;
+    return true;
+  }
+
+  function invalidatePlanRequest(){
+    ++planRequestId;planFlight?.controller.abort();planFlight=null;
+    previewInputs = '';
+    if (!activeJobId && !executionSubmitting) {
+      document.getElementById('release-diagnostics').replaceChildren();
+      document.getElementById('execute-btn').disabled = formalGame(payload());
+      showExecutionFeedback(dryRun.checked ? '' : '正在核对正式发布计划，请稍候。');
+    }
+  }
   async function plan() {
     if(activeJobId)return null;
     const request=payload(),key=JSON.stringify(request);
@@ -1103,11 +1153,13 @@
     const promise=(async()=>{
       setStatus('正在生成发布流程','');renderPlanLoading();
       displayedJobId='';currentPlan=null;selectedDetail=null;invalidateDetail();renderStepOptions();renderSelectedStep();
-      if(!request.appTag){pipeline.setAttribute('aria-busy','false');setStaticValue(fields.targetImageFlow,'等待镜像 TAG');setStaticValue(fields.targetImage,'等待镜像 TAG');setStatus('等待镜像 TAG','');return null;}
+      if(!request.appTag){pipeline.setAttribute('aria-busy','false');setStaticValue(fields.targetImageFlow,'等待镜像 TAG');setStaticValue(fields.targetImage,'等待镜像 TAG');setStatus('等待镜像 TAG','');showExecutionFeedback('请填写镜像 TAG');return null;}
       try{
         const result=await requestJson('/api/plan?view=summary',{method:'POST',body:JSON.stringify(request),signal:controller.signal});
         if(requestId!==planRequestId||controller.signal.aborted)return null;
         renderPlan(result);setStatus('发布流程已生成','success');
+        previewInputs = key;
+        checkExecutionPreview(payload());
         if(activeView==='details')void loadSelectedDetail();return result;
       }catch(error){
         if(requestId!==planRequestId||controller.signal.aborted)return null;
@@ -1124,24 +1176,35 @@
     if (executionSubmitting || activeJobId) {
       return;
     }
+    const request = payload();
+    if (!checkExecutionPreview(request)) return;
     executionSubmitting = true;
     const executeBtn = document.getElementById('execute-btn');
     executeBtn.disabled = true;
+    executeBtn.textContent = '提交中…';
+    showExecutionFeedback('正在提交，请勿重复点击。');
+    lockExecutionInputs(true);
     try {
       setStatus('执行请求处理中', '');
       renderLogs(['任务提交中']);
       invalidatePlanRequest();
       const job = await requestJson('/api/execute?view=summary', {
         method: 'POST',
-        body: JSON.stringify(payload())
+        body: JSON.stringify(request)
       });
       activeJobId = job.id;
       activeJobCutoverRefreshed = false;
       setStatus(`执行任务已创建: ${job.id}`, '');
       renderJob(job);
       pollJob(job.id).catch(error => setStatus(error.message, 'error'));
+    } catch (error) {
+      showExecutionFeedback('提交未确认，请先检查活动任务，再刷新计划。' + error.message, true);
+      renderLogs([feedback.textContent]);
+      throw error;
     } finally {
       executionSubmitting = false;
+      if (!activeJobId) lockExecutionInputs(false);
+      executeBtn.textContent = '执行流程';
       executeBtn.disabled = Boolean(activeJobId);
     }
   }
@@ -1208,6 +1271,7 @@
   function renderJob(job) {
     if(displayedJobId!==job.id){invalidateDetail();selectedDetail=null;jobRevision=0;detailRevision=0;}
     displayedJobId=job.id;jobRevision=job.viewRevision||jobRevision;
+    showExecutionFeedback('任务 ' + job.id + ' · ' + (job.currentStepTitle || job.diagnostics?.title || job.status), job.status === 'ERROR');
     if(outcomeData){
       outcomeData={...outcomeData,activity:{busy:isActiveJobStatus(job.status),jobId:isActiveJobStatus(job.status)?job.id:null}};
       outcomePanel.innerHTML=window.ReleaseStatusView.markup(outcomeData);
@@ -1304,6 +1368,14 @@
   document.getElementById('reload-btn').addEventListener('click', () => {
     loadConfig().catch(error => setStatus(error.message, 'error'));
   });
+  selectPreview.addEventListener('click', () => {
+    const request = payload();
+    if (activeJobId || executionSubmitting || !formalGame(request) || request.gitCommit !== 'latest') return;
+    checkExecutionPreview(request);
+    if (selectPreview.hidden) return;
+    gitCommit.value = currentPlan.gitCommit;
+    gitCommit.dispatchEvent(new Event('change'));
+  });
   document.getElementById('execute-btn').addEventListener('click', () => {
     execute().catch(error => setStatus(error.message, 'error'));
   });
@@ -1372,6 +1444,8 @@
     refreshCommits().catch(error => setStatus(`提交刷新失败: ${error.message}`, 'error'));
   });
   gitCommit.addEventListener('change', () => {
+    invalidatePlanRequest();
+    currentPlan = null;
     renderConfig(latestConfig || {});
     refreshPlanForGitSelection().catch(error => setStatus(error.message, 'error'));
   });
