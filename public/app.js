@@ -122,7 +122,59 @@
   const aggregateLogs=document.getElementById('aggregate-logs');
 
 
+  const previewStages = new Map([
+    ['/api/config', '读取发布配置'],
+    ['/api/git/refresh', '同步远端提交'],
+    ['/api/git/branches', '读取分支列表'],
+    ['/api/git/commits', '读取提交记录'],
+    ['/api/changes', '分析版本变更'],
+    ['/api/remote-tag', '查询生产环境的镜像版本'],
+    ['/api/plan', '核对发布资材并生成计划']
+  ]);
+  let previewTimer = null;
+  function trackPreview(url) {
+    const stage = previewStages.get(url.split('?')[0]);
+    if (!stage) return null;
+    const panel = document.getElementById('preview-progress');
+    const label = document.getElementById('preview-stage');
+    const elapsed = document.getElementById('preview-elapsed');
+    const start = performance.now();
+    const tick = () => {
+      elapsed.textContent = '已用 ' + Math.floor((performance.now() - start) / 1000) + ' 秒';
+    };
+    clearInterval(previewTimer);
+    panel.classList.remove('error');
+    panel.hidden = false;
+    label.textContent = stage;
+    tick();
+    const timer = previewTimer = setInterval(tick, 1000);
+    return failed => {
+      // An obsolete response must not stop a newer request's clock.
+      if (previewTimer !== timer) return;
+      clearInterval(timer);
+      previewTimer = null;
+      panel.hidden = !failed;
+      if (failed) {
+        panel.classList.add('error');
+        label.textContent = stage + '失败';
+        tick();
+      }
+    };
+  }
+
   async function requestJson(url, options) {
+    const finish = trackPreview(url);
+    try {
+      const result = await fetchJson(url, options);
+      finish?.(false);
+      return result;
+    } catch (error) {
+      finish?.(!options?.signal?.aborted);
+      throw error;
+    }
+  }
+
+  async function fetchJson(url, options) {
     const response = await fetch(url, {
       headers: {'Content-Type': 'application/json'},
       ...options
@@ -162,18 +214,6 @@
     publisherVersionStatus.textContent = error.message;
   }
 
-  function setLoadingValue(field, message) {
-    field.classList.remove('is-error');
-    field.classList.add('is-loading');
-    field.replaceChildren();
-    const spinner = document.createElement('span');
-    spinner.className = 'loading-spinner';
-    spinner.setAttribute('aria-hidden', 'true');
-    const label = document.createElement('span');
-    label.textContent = message;
-    field.append(spinner, label);
-  }
-
   function setStaticValue(field, value, isError = false) {
     field.classList.remove('is-loading', 'is-error');
     if (isError) {
@@ -196,8 +236,8 @@
     pipeline.inert = false;
     pipeline.replaceChildren();
     if (!renderPendingImage(config)) {
-      setLoadingValue(fields.targetImageFlow, '正在计算');
-      setLoadingValue(fields.targetImage, '正在计算');
+      setStaticValue(fields.targetImageFlow, '—');
+      setStaticValue(fields.targetImage, '—');
     }
     pipeline.setAttribute('aria-busy', 'true');
   }
@@ -234,7 +274,7 @@
       setStaticValue(fields.productionImageFlow, '读取失败：' + reason, true);
       return;
     }
-    setLoadingValue(fields.productionImageFlow, '正在读取');
+    setStaticValue(fields.productionImageFlow, '—');
   }
 
   function payload() {
@@ -1170,7 +1210,6 @@
       }catch(error){
         if(requestId!==planRequestId||controller.signal.aborted)return null;
         setStaticValue(fields.targetImageFlow,'发布流程生成失败',true);setStaticValue(fields.targetImage,'发布流程生成失败',true);
-        if(fields.productionImageFlow.classList.contains('is-loading'))setStaticValue(fields.productionImageFlow,'计划失败，暂未读取');
         renderPlanError(error.message);detailError=error.message;renderSelectedStep();setStatus('发布流程生成失败：'+error.message,'error');throw error;
       }
     })();

@@ -183,6 +183,35 @@ test('page keeps a visible vertical scrollbar for content below the viewport', (
   assert.doesNotMatch(css, /body\s*\{[^}]*(?:overflow-y:\s*(?:hidden|clip)|overflow:\s*(?:hidden|clip))/s);
 });
 
+test('preview stage follows actual requests and counts elapsed time without polling or stale updates',async()=>{
+ const source=appSource(),calls=[],timers=new Map(),classes=new Set();
+ const panel={hidden:true,classList:{add:x=>classes.add(x),remove:x=>classes.delete(x)}};
+ const label={},elapsed={},nodes={'preview-progress':panel,'preview-stage':label,'preview-elapsed':elapsed};
+ let now=0,seq=0;
+ const context=vm.createContext({document:{getElementById:id=>nodes[id]},performance:{now:()=>now},
+   setInterval(fn,ms){assert.equal(ms,1000);timers.set(++seq,fn);return seq;},clearInterval:id=>timers.delete(id),
+   fetchJson(url){const call=Promise.withResolvers();calls.push(call);return call.promise;}});
+ vm.runInContext(source.slice(source.indexOf('  const previewStages'),source.indexOf('  async function fetchJson(')),context);
+ const remote=context.requestJson('/api/remote-tag?releaseTarget=game');
+ assert.equal(label.textContent,'查询生产环境的镜像版本');
+ const plan=context.requestJson('/api/plan?view=summary');
+ assert.equal(label.textContent,'核对发布资材并生成计划');
+ calls[0].resolve({});await remote;
+ assert.equal(panel.hidden,false);assert.equal(timers.size,1);
+ now=4300;for(const tick of timers.values())tick();
+ assert.equal(elapsed.textContent,'已用 4 秒');assert.equal(calls.length,2);
+ const unrelated=context.requestJson('/api/version');calls[2].resolve({});await unrelated;
+ assert.equal(elapsed.textContent,'已用 4 秒');assert.equal(timers.size,1);
+ calls[1].resolve({});await plan;assert.equal(panel.hidden,true);assert.equal(timers.size,0);
+ const failure=context.requestJson('/api/changes');
+ assert.equal(elapsed.textContent,'已用 0 秒');
+ calls[3].reject(Error('offline'));await assert.rejects(failure,/offline/);
+ assert.equal(label.textContent,'分析版本变更失败');assert(classes.has('error'));assert.equal(timers.size,0);
+ const abort=context.requestJson('/api/plan',{signal:{aborted:true}});
+ calls[4].reject(Error('cancelled'));await assert.rejects(abort,/cancelled/);
+ assert.equal(panel.hidden,true);assert.equal(classes.size,0);assert.equal(timers.size,0);
+});
+
 test('plan loading and image labels distinguish target from production compose', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
@@ -364,7 +393,7 @@ test('image refresh shows an unverified candidate and requests only the final pl
       appTag:{value:edited?'manual':'v1'},appTagEdited:edited,fields,
       loadReleaseStatus(){},invalidatePlanRequest(){},setStatus(){},renderProductionImage(){},
       renderConfig(value){context.latestConfig=value;},setStaticValue(field,value){field.textContent=value;},
-      pipeline:{replaceChildren(){},setAttribute(){}},setLoadingValue(){},loadBranches(){},
+      pipeline:{replaceChildren(){},setAttribute(){}},loadBranches(){},
       loadChangeAnalysis:async()=>false,plan:async()=>plans.push(context.appTag.value),
       requestJson:async url=>{
         if(url.startsWith('/api/config?'))return config;
