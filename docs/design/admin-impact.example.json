@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "assessmentId": "admin-fixture-001",
+  "summary": "首次后台隔离演练并验证全部后台输入",
+  "targets": {
+    "admin": {
+      "coveredRuntimePaths": [
+        "applications/hospital-admin/Dockerfile",
+        "applications/hospital-admin/src/admin.txt",
+        "applications/pom.xml",
+        "common/catalog.txt",
+        "mvnw",
+        "release/publisher/admin-execution.json",
+        "release/publisher/admin.json",
+        "release/publisher/checks/admin.test.mjs"
+      ],
+      "riskLevel": "medium",
+      "databaseImpact": "none",
+      "codeImpact": "后台和共享输入随独立镜像交付",
+      "checklistDecision": "existing-checks-sufficient",
+      "requiredChecks": [
+        {
+          "stepKey": "admin-source",
+          "reason": "核验候选提交和后台源码回执"
+        },
+        {
+          "stepKey": "admin-package",
+          "reason": "验证独立入口及后台制品摘要"
+        },
+        {
+          "stepKey": "admin-image",
+          "reason": "核对后台镜像身份与源码产物"
+        },
+        {
+          "stepKey": "admin-preflight",
+          "reason": "核对后台初始状态与数据库互斥"
+        },
+        {
+          "stepKey": "admin-deploy",
+          "reason": "确认只创建指定的后台服务"
+        },
+        {
+          "stepKey": "admin-health",
+          "reason": "验证后台健康路径与镜像身份"
+        },
+        {
+          "stepKey": "admin.check",
+          "reason": "检查后台和共享读取输入可用"
+        }
+      ]
+    }
+  }
+}

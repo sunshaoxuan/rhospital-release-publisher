@@ -1,0 +1,38 @@
+{
+  "mode": "fixture",
+  "build": "simulated JAR and scratch image import",
+  "network": "none",
+  "before": {
+    "id": "f99745bcfc896a396ea2a610869875027c1ed9cccdce275060628993262ebf2b",
+    "image": "sha256:4a1eb2ffcde28738ba878ee1d758ee1e5a2a18b33f1d7a0c1315bf44b6348df7",
+    "staticHash": "b5f7e7d285029324d9b3acae19cc05099271454ac98bfc059a92b0581625cd51",
+    "gatewayCalls": [
+      0,
+      0
+    ]
+  },
+  "after": {
+    "id": "f99745bcfc896a396ea2a610869875027c1ed9cccdce275060628993262ebf2b",
+    "image": "sha256:4a1eb2ffcde28738ba878ee1d758ee1e5a2a18b33f1d7a0c1315bf44b6348df7",
+    "staticHash": "b5f7e7d285029324d9b3acae19cc05099271454ac98bfc059a92b0581625cd51",
+    "gatewayCalls": [
+      0,
+      0
+    ]
+  },
+  "actions": [
+    "admin-package",
+    "admin-image",
+    "admin-preflight",
+    "admin-deploy",
+    "admin-health"
+  ],
+  "commit": "9020b0d114e2846cd80321a6700d1df6af7f0c83",
+  "tree": "1813f9c22e41e8cc29d1cb72319c5e9b2e0e221a",
+  "source": [
+    "admin.check"
+  ],
+  "adminId": "c8e78e5c907e94f5aa67a5f9bb4b7e2f16a789be82f76eef4b912158f88b7ef3",
+  "imageId": "sha256:7fc2d227596fb5be9e49dc2c8d22334ddeb11d85b913d831412ae5b21bd22c88",
+  "health": "HTTP/1.0 200 OK\r\n\r\nok"
+}

@@ -84,6 +84,10 @@ process.stdout.write(JSON.stringify({status:result.status,signal:result.signal,e
 async function executePluginCandidate(repositoryRoot,options={}) {
   const {target,manifestPath,phase='source',signal,write=()=>{},environment,contextOptions={},requireReceipts=['push','remote'].includes(phase)}=options;
   const identity=candidateIdentity(repositoryRoot,{...options,phase});
+  if (target === 'admin') {
+    const scope = require('./adminRelease').candidatePaths(repositoryRoot,identity.commit,identity.baseline,manifestPath);
+    identity.changedPaths = scope.selected;
+  }
   const common=text(repositoryRoot,'rev-parse','--path-format=absolute','--git-common-dir');
   const parent=options.workspaceRoot||path.join(common,'release-plugin-work');fs.mkdirSync(parent,{recursive:true});
   const workspace=fs.mkdtempSync(path.join(parent,'candidate-'));

@@ -1,3 +1,4 @@
+const adminRelease = require('./adminRelease');
 const {validatePlugin, isEnvironmentOperationId} = require('./releasePlugin');
 const {resolvePluginContextFile} = require('./releasePluginCandidate');
 const {createPlanSourceReader} = require('./releasePlanSources');
@@ -45,10 +46,12 @@ const RELEASE_IMPACT_SCHEMA_VERSION = 1;
 const RELEASE_CHECKLIST_DECISIONS = new Set(['existing-checks-sufficient', 'checklist-updated']);
 const RELEASE_DATABASE_IMPACTS = new Set(['none', 'query-change', 'schema-change', 'data-change', 'configuration-change']);
 const REQUIRED_RELEASE_CHECKS = {
+  admin: adminRelease.fixed,
   game: ['test-game-backend', 'verify-game-static-assets-predeploy', 'pre-deploy-checklist', 'final-runtime-check', 'verify-game-static-delivery'],
   forum: ['validate-forum-source', 'forum-preflight', 'final-runtime-check']
 };
 const KNOWN_RELEASE_CHECKS = {
+  admin: new Set([...adminRelease.fixed,'admin-migrate']),
   game: new Set([
     'validate-game-source-impact',
     'validate-game-startup-contract',
@@ -114,6 +117,11 @@ function defaultProjectRoot() {
 
 function readReleaseConfig(projectRoot, releaseTarget = 'game') {
   const target = validateReleaseTarget(releaseTarget);
+  if (target === 'admin') return {
+    projectRoot:path.resolve(projectRoot),releaseTarget:'admin',releaseTargetLabel:'管理后台',
+    imageName:adminRelease.service,containerName:adminRelease.service,appTag:'',
+    deploymentMode:'admin',buildContext:'.',dockerfile:'applications/hospital-admin/Dockerfile'
+  };
   if (target === 'game') {
     return {
       projectRoot: path.resolve(projectRoot),
@@ -222,7 +230,32 @@ function checkedBaseline(history,policy){
   }
   return gameExecution.baseline(history,policy);
 }
+function createAdminPlan(projectRoot, request, env) {
+  assertNoReleaseTargetOverrides(request);
+  const history = readReleaseHistoryAll(projectRoot,env);
+  const commit = remoteMaster(projectRoot);
+  const {analysis,auth} = adminRelease.bind(projectRoot,env,request,history,commit);
+  const data = adminRelease.admit(projectRoot,analysis);
+  const appTag = validateTag(request.appTag);
+  if (request.includeStackDeploy !== true || (request.adminRehearsal && !request.dryRun))
+    throw Error('admin 仅支持完整后台流程，演练必须使用 dry run');
+  const assessment = resolveReleaseImpactAssessment(projectRoot,commit,analysis,'admin',data.migrations,data.unitIds);
+  const selected = assessment.requiredChecks.map(c=>c.stepKey).sort();
+  const expected = [...data.spec.steps,...data.unitIds].sort();
+  if (JSON.stringify(selected) !== JSON.stringify(expected) ||
+      Boolean(data.migrations.length) !== ['schema-change','data-change'].includes(assessment.databaseImpact))
+    throw Error('admin 影响评估必须精确匹配后台步骤、插件单元和迁移');
+  adminRelease.checkMigrations(data.migrations,history,auth.mode);
+  const config = {...readReleaseConfig(projectRoot,'admin'),appTag,releaseImpactAssessment:assessment,
+    admin:{...data,authorizationDigest:require('./changeValidationReceipts').hash(auth)}};
+  return {releaseTarget:'admin',releaseTargetLabel:config.releaseTargetLabel,appTag,imageTag:config.imageName+':'+appTag,
+    gitBranch:analysis.gitBranch,gitCommit:commit,dryRun:request.dryRun,includeStackDeploy:true,
+    adminRehearsal:request.adminRehearsal===true,changeAnalysis:analysis,config,
+    steps:adminRelease.steps(data.spec,request.dryRun),guardrails:['仅操作 hospital-admin，禁止替换游戏或回滚共享数据库']};
+}
+
 function createPlan(projectRoot, request, env = process.env, phase='preview') {
+  if (validateReleaseTarget(request.releaseTarget) === 'admin') return createAdminPlan(projectRoot,request,env);
   if((request.releaseTarget||'game')==='forum') return createBoundPlan(projectRoot,request,env);
   if (request.dryRun === false && !/^[0-9a-f]{40}$/.test(request.gitCommit))
     throw Error('正式执行请指定预览中的完整 master 提交');
@@ -1550,6 +1583,23 @@ function releaseStep({
 }
 
 async function executePlan(projectRoot, request, env = process.env, options = {}) {
+  if (validateReleaseTarget(request.releaseTarget) === 'admin') {
+    const plan = createAdminPlan(projectRoot,request,env);
+    if (plan.dryRun && !plan.adminRehearsal) {
+      return {status:'DRY_RUN',plan,logs:['后台预览，未执行任何步骤'],completedStepKeys:[]};
+    }
+    if (request.gitCommit !== plan.gitCommit) throw Error('请使用预览锁定的 admin 完整提交');
+    const result = await adminRelease.execute(projectRoot,plan,env,options,()=>{
+      const current = createAdminPlan(projectRoot,request,env);
+      if (current.config.admin.authorizationDigest !== plan.config.admin.authorizationDigest ||
+          runGit(projectRoot,['rev-parse','HEAD']).trim() !== plan.gitCommit)
+        throw Error('admin 写入前候选或环境授权漂移');
+    });
+    const entry = buildHistoryEntry(result.status,result.plan,result.logs,result.completedStepKeys);
+    appendReleaseHistory(projectRoot,entry,env);
+    result.historyEntryId = entry.id;
+    return result;
+  }
   const result = await executePlanSteps(projectRoot, request, env, options);
   if(result.status==='BEFORE_PRODUCTION_PASS')return result;
   if(!result.submissionOutcome&&result.plan?.config?.deploymentTransactionId
@@ -1888,7 +1938,14 @@ function appendReleaseHistory(projectRoot, entry, env = process.env, limit = 100
   const entries=readReleaseHistoryAll(projectRoot,env);
   if(entries.some(e=>e.id==='history-read-error'))throw Error('历史不可读，禁止覆盖');
   const head=entries.find(e=>e.releaseTarget==='game'&&e.dryRun===false&&e.status==='EXECUTED'&&e.includeStackDeploy);
-  const nextEntries=[entry,...entries].filter((e,i)=>i<limit||recovery.pending([e])||e===head&&entries.some(r=>recovery.pending([r])));
+  const records = [entry,...entries];
+  const adminHead = records.find(e=>e.releaseTarget==='admin' && e.dryRun===false && e.status==='EXECUTED');
+  const adminPending = records.find(e=>e.releaseTarget==='admin' && e.dryRun===false &&
+    ['RECOVERY_REQUIRED','INTERRUPTED','EXECUTED'].includes(e.status));
+  let adminCount=0,otherCount=0;
+  const nextEntries=records.filter(e=>e.releaseTarget==='admin'
+    ? ++adminCount<=limit || e===adminHead || e===adminPending
+    : ++otherCount<=limit || recovery.pending([e]) || e===head && entries.some(r=>recovery.pending([r])));
   fs.writeFileSync(filePath, `${JSON.stringify(nextEntries, null, 2)}\n`, 'utf8');
   clearReleaseChangeAnalysisCache();
   return nextEntries;
@@ -1911,6 +1968,8 @@ function readReleaseHistoryPage(projectRoot, request = {}, env = process.env) {
 function deleteReleaseHistoryEntry(projectRoot, id, env = process.env) {
   const filePath = historyFile(env);
   const entries = readReleaseHistoryAll(projectRoot, env).filter(item => item.id !== 'history-read-error');
+  if (entries.some(e=>e.id===id && e.releaseTarget==='admin' && e.dryRun===false))
+    throw Error('后台正式记录不可删除');
   if(entries.some(e=>e.id===id&&recovery.pending([e])))throw Error('原始事故不可删除');
   const head=entries.find(e=>e.releaseTarget==='game'&&e.dryRun!==true&&e.status==='EXECUTED'&&e.includeStackDeploy);
   if(head?.id===id&&entries.some(e=>recovery.pending([e])))throw Error('不可删除事故后的生产基线');
@@ -1922,6 +1981,8 @@ function deleteReleaseHistoryEntry(projectRoot, id, env = process.env) {
 
 function clearReleaseHistory(projectRoot, env = process.env) {
   const filePath = historyFile(env);
+  if (readReleaseHistoryAll(projectRoot,env).some(e=>e.releaseTarget==='admin' && e.dryRun===false))
+    throw Error('后台正式记录不可清空');
   if(readReleaseHistoryAll(projectRoot,env).some(e=>recovery.pending([e])))throw Error('原始事故不可清空');
   fs.writeFileSync(filePath, '[]\n', 'utf8');
   clearReleaseChangeAnalysisCache();
@@ -1953,7 +2014,8 @@ function buildHistoryEntry(status, plan, logs, completedStepKeys) {
   const commitEvidence = extractCommitEvidence(plan);
   const releaseImpactAssessment = plan.config && plan.config.releaseImpactAssessment;
   return {
-    id: `${new Date().toISOString()}-${plan.appTag}`,
+    id: `${new Date().toISOString()}-${plan.releaseTarget === 'admin' ? 'admin-' + crypto.randomUUID() + '-' : ''}${plan.appTag}`,
+    ...(plan.releaseTarget === 'admin' ? {adminReceipt:plan.adminReceipt || null} : {}),
     createdAt: new Date().toISOString(),
     status,
     ...(plan.config.execution ? {gameExecution: {version: plan.config.execution.version,
@@ -1969,8 +2031,8 @@ function buildHistoryEntry(status, plan, logs, completedStepKeys) {
     imageTag: plan.imageTag,
     gitBranch: plan.gitBranch,
     gitCommit: plan.gitCommit,
-    releaseCommit: commitEvidence.commit,
-    releaseCommitShort: commitEvidence.shortCommit,
+    releaseCommit: plan.releaseTarget === 'admin' ? plan.gitCommit : commitEvidence.commit,
+    releaseCommitShort: plan.releaseTarget === 'admin' ? plan.gitCommit.slice(0,12) : commitEvidence.shortCommit,
     releaseCommitDate: commitEvidence.date,
     releaseCommitSubject: commitEvidence.subject,
     releaseImpactAssessmentId: releaseImpactAssessment ? releaseImpactAssessment.assessmentId : '',
@@ -2211,8 +2273,8 @@ function validateTag(tag) {
 
 function validateReleaseTarget(releaseTarget) {
   const value = String(releaseTarget || 'game').trim().toLowerCase();
-  if (value !== 'game' && value !== 'forum') {
-    throw new Error('发布目标只能是 game 或 forum');
+  if (!['game','forum','admin'].includes(value)) {
+    throw new Error('发布目标只能是 game、forum 或 admin');
   }
   return value;
 }
@@ -2274,6 +2336,11 @@ function remoteMaster(projectRoot, gitRunner = spawnSync) {
 }
 
 function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, gitRunner = spawnSync) {
+  if (validateReleaseTarget(request.releaseTarget) === 'admin') {
+    assertNoReleaseTargetOverrides(request);
+    return adminRelease.bind(projectRoot,env,request,readReleaseHistoryAll(projectRoot,env),
+      remoteMaster(projectRoot,gitRunner)).analysis;
+  }
   const game = validateReleaseTarget(request.releaseTarget || 'game') === 'game';
   if (game && request.gitBranch && !['master','origin/master'].includes(request.gitBranch))
     throw Error('游戏仅接受 origin/master');
@@ -2849,7 +2916,7 @@ function assertReleaseTargetChanged(analysis, releaseTarget, forumImageMode = 'b
     return true;
   }
   if (!detail.changed) {
-    throw new Error(`目标提交没有${target === 'game' ? '游戏' : '论坛'}运行文件变化，无需发布该镜像`);
+    throw new Error(`目标提交没有${target === 'admin' ? '后台' : target === 'game' ? '游戏' : '论坛'}运行文件变化，无需发布该镜像`);
   }
   return true;
 }
@@ -2863,7 +2930,7 @@ function assertReleaseTargetDirection(analysis, releaseTarget, forumImageMode = 
   if (!detail || !detail.baselineCommit) {
     return true;
   }
-  const targetLabel = target === 'game' ? '游戏' : '论坛';
+  const targetLabel = target === 'admin' ? '后台' : target === 'game' ? '游戏' : '论坛';
   if (detail.direction === 'rollback') {
     throw new Error(`${targetLabel}目标提交早于当前生产基线，已阻止降级发布`);
   }
@@ -2877,6 +2944,7 @@ function isSuccessfulTargetRelease(entry, target) {
   if (!entry || !entry.releaseCommit || entry.includeStackDeploy === false) {
     return false;
   }
+  if (entry.releaseTarget === 'admin' || target === 'admin') return false;
   const inferredTarget = entry.releaseTarget === 'forum'
     || String(entry.imageTag || '').startsWith(`${DEFAULT_FORUM_IMAGE_NAME}:`)
     ? 'forum'
@@ -3146,6 +3214,7 @@ function resolveReleaseDockerServerDetails(serverName, env = process.env) {
 
 function resolveReleaseTargetDockerServerName(releaseTarget, fallbackServerName, env = process.env) {
   const target = validateReleaseTarget(releaseTarget);
+  if (target === 'admin') throw Error('admin 禁止使用游戏或论坛生产连接');
   const configuredName = configuredReleaseTargetDockerServerName(target, env);
   if (!configuredName) {
     throw new Error(`发布器配置缺少 ${target} 的生产 Docker Server，已停止生成发布路径`);
@@ -3162,6 +3231,7 @@ function resolveReleaseTargetDockerServerName(releaseTarget, fallbackServerName,
 
 function resolveReleaseTargetSshTarget(releaseTarget, dockerServerName, env = process.env) {
   const target = validateReleaseTarget(releaseTarget);
+  if (target === 'admin') throw Error('admin 禁止使用游戏或论坛生产连接');
   const configuredName = configuredReleaseTargetDockerServerName(target, env);
   if (!configuredName || dockerServerName !== configuredName) {
     throw new Error(`发布器配置中的 ${target} Docker Server 与 SSH 目标不一致，已停止生成发布路径`);
@@ -4545,7 +4615,7 @@ function escapeRegExp(value) {
 
 module.exports = {
   classifyRuntimePaths(target, files, policy) {
-    validateReleaseTarget(target);
+    if (validateReleaseTarget(target) === 'admin') return adminRelease.classify(policy.scope,files).changedPaths;
     const scope = target === 'game' ? gameExecution.validate(policy).scope : null;
     return [...new Set(files)].filter(scope ? p => gameExecution.matches(scope,p) : isForumRuntimePath).sort();
   },

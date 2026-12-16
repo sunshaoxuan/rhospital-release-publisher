@@ -111,6 +111,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/config' && req.method === 'GET') {
       const releaseTarget = validateReleaseTarget(requestUrl.searchParams.get('releaseTarget') || 'game');
       const config = readReleaseConfig(projectRoot, releaseTarget);
+      if (releaseTarget === 'admin') return sendJson(res,200,adminConfig(config));
       const dockerServerName = resolveReleaseTargetDockerServerName(releaseTarget, config.serverName, process.env);
       const remoteSshTarget = resolveReleaseTargetSshTarget(releaseTarget, dockerServerName, process.env);
       const dockerContextResolution = resolveDockerContextDetails(dockerServerName, process.env);
@@ -140,6 +141,11 @@ const server = http.createServer(async (req, res) => {
         throw new Error('远端镜像查询目标由发布器配置固定管理');
       }
       const config = readReleaseConfig(projectRoot, releaseTarget);
+      if (releaseTarget === 'admin') {
+        const last = adminConfig(config);
+        return sendJson(res,200,{releaseTarget,resolved:false,appTag:last.appTag,suggestedTag:last.suggestedTag,
+          note:'后台不读取游戏编排，部署身份以后台回执为准'});
+      }
       const dockerServerName = resolveReleaseTargetDockerServerName(releaseTarget, config.serverName, process.env);
       const remoteSshTarget = resolveReleaseTargetSshTarget(releaseTarget, dockerServerName, process.env);
       const remoteComposeDir = releaseTarget === 'forum'
@@ -425,7 +431,20 @@ function readBody(req) {
   });
 }
 
+function adminConfig(config) {
+  const history = readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER);
+  const last = require('./src/adminRelease').latest(history);
+  const appTag = last?.appTag || '';
+  return {...config,appTag,imageTag:last?.imageTag || '',suggestedTag:proposeNextTag(appTag),
+    lastAdminCommit:last?.releaseCommit || '',adminAuthorizationConfigured:Boolean(process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)};
+}
+
 function prepareReleaseRequest(body, enforceChangedTarget) {
+  if (body.releaseTarget === 'admin' && enforceChangedTarget) {
+    if (!/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('后台执行必须锁定预览的完整提交');
+    createPlan(projectRoot,body,process.env);
+    return body;
+  }
   if (enforceChangedTarget && body.releaseTarget !== 'forum' && body.dryRun === false
       && !/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('正式执行请在提交列表选择预览中的完整 master 提交');
   const analysis = analyzeReleaseChanges(projectRoot, body, process.env);
@@ -459,6 +478,7 @@ function createExecutionJob(body) {
     updatedAt: createdAt,
     status: 'RUNNING',
     plan: null,
+    releaseTarget:body.releaseTarget || 'game',
     logs: ['任务已创建，等待执行输出'],
     completedStepKeys: []
   };
