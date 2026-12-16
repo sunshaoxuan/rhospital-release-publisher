@@ -8,7 +8,7 @@
   "properties": {
     "apiVersion": {"const": "release-plugin/v1"},
     "pluginId": {"$ref": "#/$defs/id"},
-    "target": {"$ref": "#/$defs/id"},
+    "target": {"$ref": "#/$defs/id", "description": "admin 对应 hospital.admin，另需 admin-execution.json 与 targets.admin。目标准入由解释器校验。"},
     "coverage": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/coverage"}},
     "units": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/unit"}},
     "migrations": {"type": "array", "uniqueItems": true, "items": {"allOf": [{"$ref": "#/$defs/path"}, {"pattern": "\\.sql$"}]}}

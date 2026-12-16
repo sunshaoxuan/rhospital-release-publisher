@@ -1,0 +1,52 @@
+{
+  "apiVersion": "release-plugin/v1",
+  "pluginId": "hospital.admin",
+  "target": "admin",
+  "coverage": [
+    {
+      "paths": [
+        "release/publisher/admin-execution.json",
+        "release/publisher/checks/admin.test.mjs",
+        "applications/hospital-admin/Dockerfile",
+        "applications/hospital-admin/src/admin.txt",
+        "mvnw",
+        "applications/pom.xml",
+        "common/catalog.txt",
+        "release/release-impact.json"
+      ],
+      "prefixes": [],
+      "units": [
+        "admin.check"
+      ]
+    }
+  ],
+  "units": [
+    {
+      "id": "admin.check",
+      "phase": "source",
+      "requires": [
+        "engine-context@1",
+        "node-test@1"
+      ],
+      "inputs": [
+        "release/publisher/admin.json",
+        "release/publisher/admin-execution.json",
+        "release/publisher/checks/admin.test.mjs",
+        "applications/hospital-admin/Dockerfile",
+        "applications/hospital-admin/src/admin.txt",
+        "mvnw",
+        "applications/pom.xml",
+        "common/catalog.txt"
+      ],
+      "run": {
+        "kind": "node-test",
+        "entrypoints": [
+          "release/publisher/checks/admin.test.mjs"
+        ],
+        "timeoutSeconds": 15,
+        "protocol": "tap-v1"
+      }
+    }
+  ],
+  "migrations": []
+}

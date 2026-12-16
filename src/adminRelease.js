@@ -1,0 +1,439 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const {execFile} = require('node:child_process');
+const {git, text, manifest} = require('./changeValidationGit');
+const {hash} = require('./changeValidationReceipts');
+const {validatePlugin, loadReleasePlugin, pluginPath, regular} = require('./releasePlugin');
+
+const pluginFile = 'release/publisher/admin.json';
+const executionFile = 'release/publisher/admin-execution.json';
+const impactFile = 'release/release-impact.json';
+const service = 'hospital-admin';
+const sha = /^[a-f0-9]{40}$/;
+const digest = /^[a-f0-9]{64}$/;
+const imageId = /^sha256:[a-f0-9]{64}$/;
+const fixed = ['admin-source','admin-package','admin-image','admin-preflight','admin-deploy','admin-health'];
+const titles = {
+  'admin-source':'校验后台 Source', 'admin-package':'打包后台 JAR', 'admin-image':'构建并核对后台镜像',
+  'admin-preflight':'核对目标、备份与迁移账本', 'admin-migrate':'执行声明的迁移',
+  'admin-deploy':'替换后台服务', 'admin-health':'核对后台健康与部署身份', 'admin-rollback':'恢复后台原镜像并复核'
+};
+
+function requireAdmin(condition, detail) {
+  if (!condition) throw Error('admin：' + detail);
+}
+function fields(value, names) {
+  requireAdmin(value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).sort().join('|') === names.split(' ').sort().join('|') &&
+    names.split(' ').every(k => Object.hasOwn(value,k)), '声明缺失或包含未知字段，要求 ' + names);
+}
+function same(a,b) { return hash(a) === hash(b); }
+function validateScope(scope) {
+  fields(scope,'owned shared other');
+  const seen = new Set();
+  for (const key of ['owned','shared','other']) {
+    const group = scope[key];
+    fields(group,'paths prefixes');
+    for (const name of ['paths','prefixes']) {
+      requireAdmin(Array.isArray(group[name]),'路径声明必须为数组');
+      for (const file of group[name]) {
+        pluginPath(file,name === 'prefixes');
+        requireAdmin(!seen.has(file),'重复归属 ' + file);
+        seen.add(file);
+      }
+    }
+  }
+}
+function classify(scope, paths) {
+  validateScope(scope);
+  const changedPaths = [], ignoredPaths = [];
+  for (const file of [...new Set(paths)].sort()) {
+    pluginPath(file);
+    if (file === impactFile) { ignoredPaths.push(file); continue; }
+    const groups = Object.keys(scope).filter(key => scope[key].paths.includes(file) ||
+      scope[key].prefixes.some(prefix => file.startsWith(prefix)));
+    requireAdmin(groups.length === 1, 'UNMAPPED_ADMIN_CHANGE 归属缺失或冲突，请复核 ' + file);
+    (groups[0] === 'other' ? ignoredPaths : changedPaths).push(file);
+  }
+  return {changedPaths,ignoredPaths};
+}
+function readCandidate(root,commit) {
+  const entries = manifest(root,commit);
+  function blob(file) {
+    const e = entries.get(file);
+    requireAdmin(e && ['100644','100755'].includes(e.mode) && e.kind === 'blob', '缺少或不安全的候选文件 ' + file);
+    requireAdmin(Number(text(root,'cat-file','-s',e.oid)) <= 8*1024*1024,'候选声明过大 ' + file);
+    return git(root,['cat-file','blob',e.oid]);
+  }
+  function json(file) {
+    const data = blob(file);
+    try { return JSON.parse(data); } catch { throw Error('admin JSON 无效 ' + file); }
+  }
+  const plugin = validatePlugin(json(pluginFile)), spec = json(executionFile);
+  requireAdmin(plugin.target === 'admin' && plugin.pluginId === 'hospital.admin','目标或插件身份不匹配');
+  fields(spec,'version target baseline fixture firstInstall scope build runtime steps rollback database');
+  requireAdmin(spec.version === 1 && spec.target === 'admin' && typeof spec.fixture === 'boolean','执行声明版本或目标错误');
+  requireAdmin(spec.baseline === null || spec.baseline==='last-admin-success' || sha.test(spec.baseline),'基线必须为完整提交、last-admin-success 或 null');
+  requireAdmin(spec.firstInstall === (spec.baseline === null),'首次接入必须显式声明 firstInstall 与空基线');
+  blob(impactFile);
+  fields(spec.build,'maven dockerfile context jar');
+  const build = spec.build;
+  requireAdmin(same(build.maven,['./mvnw','-f','applications/pom.xml','-pl','hospital-admin','-am','package']) &&
+    build.context === '.' && build.dockerfile === 'applications/hospital-admin/Dockerfile' &&
+    build.jar === 'applications/hospital-admin/target/hospital-admin.jar','独立 Maven、Dockerfile 或产物入口不匹配');
+  fields(spec.runtime,'image service port health status assets');
+  const rt = spec.runtime;
+  requireAdmin(rt.image === service && rt.service === service && rt.assets === '/admin-assets/' &&
+    Number.isInteger(rt.port) && rt.port > 0 && rt.port <= 65535 &&
+    typeof rt.health === 'string' && /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(rt.health) &&
+    Number.isInteger(rt.status) && rt.status >= 200 && rt.status < 300,'后台运行参数或健康声明无效');
+  const migrating = plugin.migrations.length > 0;
+  requireAdmin(spec.database === (migrating ? 'exclusive-ledger-forward-only' : 'none'),'迁移策略必须匹配，禁止回滚共享数据库');
+  requireAdmin((spec.firstInstall ? spec.rollback === 'remove-new-admin-on-health-failure' :
+    ['stop','previous-admin-on-health-failure'].includes(spec.rollback)),'必须显式声明停止或仅恢复后台');
+  const expected = fixed.slice();
+  if (migrating) expected.splice(4,0,'admin-migrate');
+  requireAdmin(same(spec.steps,expected),'固定安全步骤缺失、重复或顺序错误');
+  requireAdmin(plugin.units.every(u => u.phase === 'source' && !Object.hasOwn(titles,u.id)),
+    'admin v1 仅接受 Source 叶子，现场验证由 runtime 声明');
+  requireAdmin(plugin.units.some(unit=>unit.inputs.includes(executionFile) && unit.inputs.includes(pluginFile)),
+    '插件必须显式拥有 admin 执行声明与演练范围');
+  const inputs = [pluginFile,executionFile,'mvnw',build.maven[2],build.dockerfile,
+    ...plugin.units.flatMap(u=>u.inputs),...plugin.migrations].filter(f=>f!==impactFile);
+  validateScope(spec.scope);
+  const declared = new Set(plugin.units.flatMap(u=>u.inputs));
+  for (const name of entries.keys()) {
+    if (name === impactFile) continue;
+    if (['owned','shared'].some(k=>spec.scope[k].paths.includes(name) ||
+      spec.scope[k].prefixes.some(prefix=>name.startsWith(prefix)))) {
+      requireAdmin(declared.has(name),'目标输入闭包缺失 ' + name);
+    }
+  }
+  for (const name of inputs) requireAdmin(declared.has(name),'缺少插件输入 ' + name);
+  for (const file of declared) requireAdmin(['100644','100755'].includes(entries.get(file)?.mode),'缺少或不安全的插件输入 '+file);
+  const {ignoredPaths} = classify(spec.scope,inputs);
+  requireAdmin(!ignoredPaths.length,'必要输入不能归为其他目标 ' + ignoredPaths.join(', '));
+  for (const file of ['mvnw',build.maven[2],build.dockerfile]) blob(file);
+  requireAdmin(!plugin.migrations.length || (!spec.firstInstall && plugin.migrations.every(file=>
+    spec.scope.owned.paths.includes(file) || spec.scope.owned.prefixes.some(p=>file.startsWith(p)))),
+    '首装不执行共享迁移，后续迁移脚本必须由后台唯一拥有');
+  const migrations = plugin.migrations.map(file => ({file,sha256:hash(blob(file))}));
+  requireAdmin(new Set(migrations.map(m=>m.sha256)).size === migrations.length,'重复迁移内容');
+  return {spec, plugin, migrations, executionDigest:hash(blob(executionFile)), manifestDigest:hash(blob(pluginFile))};
+}
+
+// Candidate validation and the plan use the same classification, including both ends of renames.
+function candidatePaths(root, commit, baseline, file, candidate = readCandidate(root,commit)) {
+  requireAdmin(file === pluginFile, '必须使用 ' + pluginFile);
+  const all = git(root,['diff','--name-only','--no-renames','-z',baseline,commit]).toString().split('\0').filter(Boolean);
+  const scope = classify(candidate.spec.scope,all);
+  if (candidate.spec.firstInstall) {
+    const full = candidate.plugin.units.flatMap(unit=>unit.inputs).filter(p=>p!==impactFile);
+    scope.changedPaths = [...new Set([...scope.changedPaths,...full])].sort();
+  }
+  const selected = scope.changedPaths.slice();
+  if (selected.length && all.includes(impactFile)) selected.push(impactFile);
+  return {...candidate,...scope,selected};
+}
+
+function latest(history) {
+  requireAdmin(!history.some(h=>h.id==='history-read-error'),'历史不可读');
+  const entry = history.find(h => h.releaseTarget === 'admin' && h.dryRun === false &&
+    ['EXECUTED','RECOVERY_REQUIRED','INTERRUPTED'].includes(h.status));
+  if (!entry) return null;
+  const r = entry.adminReceipt;
+  requireAdmin(entry.status === 'EXECUTED' && entry.includeStackDeploy === true &&
+    r?.protocol === 'admin-release/v1' && r.target === 'admin' && r.mode === 'production' &&
+    r.commit === entry.releaseCommit && sha.test(r.commit) && sha.test(r.tree) &&
+    r.image === service + ':' + entry.appTag && entry.imageTag === r.image && imageId.test(r.imageId) &&
+    digest.test(r.jarSha256) && r.healthy === true && entry.completedStepKeys?.includes('admin-health'),
+    '上次后台发布待复核或缺少完整成功身份');
+  return entry;
+}
+
+function analyze(root,request,history,commit,candidate) {
+  requireAdmin(!request.gitBranch || ['origin/master','master'].includes(request.gitBranch),'仅接受 origin/master');
+  requireAdmin(!request.gitCommit || request.gitCommit === 'latest' || request.gitCommit === commit,'提交与远端 master 不一致');
+  const last = latest(history);
+  const baseline = last?.releaseCommit || null;
+  const initial = !baseline;
+  requireAdmin(candidate.spec.baseline === baseline || (last && candidate.spec.baseline==='last-admin-success'),'声明基线与后台最近成功记录不一致');
+  if (initial) requireAdmin(request.dryRun === true && candidate.spec.fixture,'没有 admin 正式基线，禁止首发，需显式隔离夹具声明');
+  else requireAdmin(text(root,'merge-base',baseline,commit) === baseline &&
+    text(root,'rev-parse',baseline+'^{tree}') === last.adminReceipt.tree,'后台基线分叉或源码身份不一致');
+  // A fixture comparison commit has no authority as a production baseline.
+  const comparison = initial ? request.fixtureComparison : baseline;
+  requireAdmin(sha.test(comparison) && comparison !== commit && text(root,'merge-base',comparison,commit) === comparison,
+    '缺少独立授权的夹具比较提交或候选没有前进');
+  const {changedPaths,ignoredPaths} = candidatePaths(root,commit,comparison,pluginFile,candidate);
+  return {changedTargets:changedPaths.length ? ['admin'] : [],gitBranch:'origin/master',targetCommit:commit,targetCommitShort:commit.slice(0,12),recommendedTarget:'admin',
+    targets:{admin:{target:'admin',baselineCommit:baseline,baselineTag:last?.appTag || '',comparison,
+      changed:changedPaths.length>0,changedPaths,ignoredPaths,direction:'forward',
+      note:initial?'首次隔离比较，无正式基线':'按后台独立基线比较'}}};
+}
+
+function admit(root,analysis) {
+  const commit = analysis.targetCommit, detail = analysis.targets.admin;
+  const data = candidatePaths(root,commit,detail.comparison,pluginFile);
+  requireAdmin(data.changedPaths.length,'没有后台运行变更');
+  for (const item of data.migrations) requireAdmin(data.changedPaths.includes(item.file),
+    '迁移必须属于本次后台变更 ' + item.file);
+  const preview = loadReleasePlugin({repositoryRoot:root,candidateCommit:commit,baselineCommit:detail.comparison,
+    target:'admin',manifestPath:pluginFile,changedPaths:data.selected,workspaceRoot:os.tmpdir()});
+  try {
+    const unitIds = preview.units.map(unit=>unit.id);
+    requireAdmin(unitIds.length && !preview.documents.some(f=>f!==impactFile),'缺少后台 Source 映射');
+    return {spec:data.spec,unitIds,migrations:data.migrations,manifestDigest:data.manifestDigest,
+      executionDigest:data.executionDigest,tree:text(root,'rev-parse',commit+'^{tree}')};
+  } finally { preview.close(); }
+}
+
+function steps(spec,fixture) {
+  const keys = [...spec.steps];
+  if (spec.rollback !== 'stop') keys.push('admin-rollback');
+  return keys.map(key=>({
+    key,title:key==='admin-rollback' && spec.firstInstall ? '仅撤销本次新增后台服务' : titles[key],summary:key==='admin-package'?spec.build.maven.join(' ')+' -DskipTests':
+      key==='admin-image'?spec.build.dockerfile+' · '+spec.build.context:titles[key],
+    validation:key==='admin-health'?spec.runtime.health+' HTTP '+spec.runtime.status:'核对独立后台身份与步骤回执',
+    actionType:fixture?'local-check':'admin',executable:true,productionAction:!fixture &&
+      ['admin-migrate','admin-deploy','admin-rollback'].includes(key),recoveryOnly:key==='admin-rollback',
+    finalCheck:key==='admin-health',status:'pending',logs:[],timeoutSeconds:300
+  }));
+}
+
+// Only installation-owned files may grant a capability. No host path comes from HTTP or Git.
+function authorization(root,env,request,commit) {
+  const file = env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+  const fixture = request.dryRun === true;
+  function external(filename) {
+    requireAdmin(typeof filename === 'string' && path.isAbsolute(filename) &&
+      fs.existsSync(filename) && fs.lstatSync(filename).isFile(),'缺少独立环境授权或适配器');
+    const real = fs.realpathSync(filename);
+    for (const base of [root,text(root,'rev-parse','--path-format=absolute','--git-common-dir')]) {
+      const relative = path.relative(fs.realpathSync(base),real);
+      requireAdmin(relative.startsWith('..'+path.sep) || path.isAbsolute(relative),'禁止应用提供环境授权或适配器');
+    }
+    return real;
+  }
+  const auth = JSON.parse(fs.readFileSync(external(file),'utf8'));
+  fields(auth,'protocol mode target candidate comparison tag runtime previous noHistory migrationOwner driver driverSha256');
+  requireAdmin(auth.protocol === 'admin-environment/v1' && auth.target === 'admin' &&
+    auth.mode === (fixture?'fixture':'production') && auth.candidate === commit &&
+    sha.test(auth.comparison) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(auth.tag) &&
+    auth.tag !== 'latest' && (!request.appTag || request.appTag === auth.tag),'环境授权的模式、版本或候选不匹配');
+  requireAdmin(auth.driver === external(auth.driver) && hash(fs.readFileSync(auth.driver)) === auth.driverSha256,
+    '环境适配器摘要不匹配');
+  if (auth.previous !== null) {
+    fields(auth.previous,'target commit image imageId');
+    requireAdmin(auth.previous.target === 'admin' && sha.test(auth.previous.commit) &&
+      /^hospital-admin:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(auth.previous.image) &&
+      auth.previous.image !== service+':'+auth.tag && imageId.test(auth.previous.imageId),'禁止跨目标或未知回滚版本');
+  }
+  return auth;
+}
+
+function bind(root,env,request,history,commit) {
+  requireAdmin(request.releaseTarget === 'admin' && typeof request.dryRun === 'boolean' &&
+    !request.remoteRehearsal && !request.recoveryTicket && !request.boundary &&
+    !Object.hasOwn(request,'fixtureComparison'),'后台请求模式无效');
+  const last = latest(history);
+  const candidate = readCandidate(root,commit), {spec} = candidate;
+  if (!last) requireAdmin(!history.some(h=>h.releaseTarget==='admin' && h.dryRun!==true),'已有后台历史，禁止按首次接入处理');
+  if (!last) requireAdmin(request.dryRun && spec.fixture,'无后台成功基线，正式首发待裁决');
+  if (request.dryRun) requireAdmin(spec.fixture,'应用未声明隔离夹具演练');
+  else requireAdmin(!spec.fixture && request.gitCommit === commit,'正式候选必须锁定提交且不得使用夹具声明');
+  const auth = authorization(root,env,request,commit);
+  requireAdmin(request.appTag===auth.tag,'请使用环境授权的后台版本');
+  requireAdmin(same(auth.runtime,spec.runtime),'应用与环境的运行参数不一致');
+  if (last) {
+    requireAdmin(auth.comparison === last.releaseCommit && same(auth.previous,{
+      target:'admin',commit:last.releaseCommit,image:last.imageTag,imageId:last.adminReceipt.imageId
+    }),'环境与后台成功基线或回滚身份不一致');
+  } else requireAdmin(auth.previous===null,'首次接入不得提供历史镜像');
+  requireAdmin(auth.noHistory === !last,'环境必须独立确认后台历史状态');
+  requireAdmin(auth.migrationOwner === (candidate.migrations.length?'admin':null),'共享迁移必须指定唯一执行方 admin');
+  requireAdmin(!history.some(h=>h.releaseTarget==='admin' && h.dryRun===false && h.appTag===auth.tag),
+    '后台版本不可重复使用');
+  const analysis = analyze(root,{...request,fixtureComparison:auth.comparison},history,commit,candidate);
+  return {analysis,auth};
+}
+
+async function invoke(auth,root,input,signal) {
+  requireAdmin(hash(fs.readFileSync(auth.driver)) === auth.driverSha256,'环境适配器已变化');
+  const environment = Object.fromEntries(['SystemRoot','TEMP','TMP','LANG','TZ']
+    .filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+  const output = await new Promise((resolve,reject)=>{
+    const child = execFile(process.execPath,[auth.driver],{cwd:root,env:environment,signal,
+      timeout:300000,maxBuffer:65536,windowsHide:true,encoding:'utf8'},(error,stdout)=>{
+      if (error) reject(Error('admin 适配器失败或中断 ' + input.action));
+      else resolve(stdout);
+    });
+    child.stdin.on('error',()=>{});
+    child.stdin.end(JSON.stringify(input));
+  });
+  let response;
+  try { response = JSON.parse(output); } catch { throw Error('admin 适配器回执不是有效 JSON'); }
+  fields(response,'protocol requestId action target mode commit state evidence');
+  for (const name of ['protocol','requestId','action','target','mode','commit'])
+    requireAdmin(response[name] === input[name],'步骤回执身份不一致 ' + name);
+  requireAdmin(response.state === 'PASS','步骤失败 ' + input.action);
+  return response.evidence;
+}
+
+async function execute(root,plan,env,options,recheck) {
+  const data = plan.config.admin, spec = data.spec;
+  const logs = [], completedStepKeys = [], fixture = plan.dryRun;
+  const auth = authorization(root,env,plan,plan.gitCommit);
+  requireAdmin(hash(auth) === data.authorizationDigest,'授权文件已变化');
+  const receipt = plan.adminReceipt = {protocol:'admin-release/v1',target:'admin',mode:auth.mode,
+    commit:plan.gitCommit,tree:data.tree,image:plan.imageTag,manifestDigest:data.manifestDigest,
+    executionDigest:data.executionDigest,assessmentId:plan.config.releaseImpactAssessment.assessmentId,
+    baseline:plan.changeAnalysis.targets.admin.baselineCommit,comparison:auth.comparison,actions:[]};
+  let writing = false, deployed = false, current;
+  const signal = options.signal;
+  const result = status => ({status,plan,completedStepKeys,logs,adminReceipt:receipt,recoveryBoundaryEntered:writing && !fixture});
+  function progress(step) {
+    options.onProgress?.({...result('RUNNING'),currentStepKey:step.key,currentStepTitle:step.title});
+  }
+  async function run(step) {
+    signal?.throwIfAborted();
+    current = step;
+    step.status = 'running';
+    const start = Date.now();
+    progress(step);
+    const action = step.key;
+    const input = {protocol:'admin-action/v1',requestId:crypto.randomUUID(),action,target:'admin',mode:auth.mode,
+      commit:plan.gitCommit,tree:data.tree,image:plan.imageTag,runtime:spec.runtime,previous:auth.previous,
+      build:spec.build,packageArgs:[...spec.build.maven,'-DskipTests'],jarSha256:receipt.jarSha256,
+      imageId:receipt.imageId,migrations:data.migrations,database:spec.database};
+    if (action === 'admin-source') {
+      const {executePluginCandidate}=require('./releasePluginCandidate');
+      const output = await executePluginCandidate(root,{phase:'release-source',commit:plan.gitCommit,
+        target:'admin',manifestPath:pluginFile,baseline:auth.comparison,environment:env,signal});
+      requireAdmin(output.protocol === 'release-candidate-validation/v1' && output.prefixState === 'PREFIX_PASS' &&
+        output.state === 'PASS' && output.target === 'admin' && output.candidateCommit === plan.gitCommit &&
+        output.candidateTree === data.tree && output.manifestDigest === data.manifestDigest &&
+        !output.pending.length && same(output.checks.map(c=>c.id),data.unitIds),'Source 回执缺失或漂移');
+      receipt.source = output;
+    } else {
+      if (action === 'admin-migrate' || action === 'admin-deploy') {
+        recheck();
+        writing = true;
+        progress(step);
+      }
+      if (action === 'admin-rollback') {
+        requireAdmin(deployed && spec.rollback !== 'stop','回滚未获授权');
+        input.image = auth.previous?.image || plan.imageTag;
+        input.imageId = auth.previous?.imageId || receipt.imageId;
+        input.removeNew = spec.firstInstall;
+        input.deploymentId = receipt.deploymentId;
+        input.migrations = [];
+      }
+      const evidence = await invoke(auth,root,input,signal);
+      switch (action) {
+        case 'admin-package': {
+          fields(evidence,'jarSha256');
+          const jar = fs.readFileSync(regular(root,spec.build.jar));
+          requireAdmin(jar.length > 0 && evidence.jarSha256 === hash(jar),'JAR 摘要不匹配');
+          receipt.jarSha256 = evidence.jarSha256;
+          break;
+        }
+        case 'admin-image':
+          fields(evidence,'image imageId jarSha256');
+          requireAdmin(evidence.image === plan.imageTag && imageId.test(evidence.imageId) &&
+            evidence.jarSha256 === receipt.jarSha256 && hash(fs.readFileSync(regular(root,spec.build.jar))) === receipt.jarSha256,
+            '后台镜像或产物身份不匹配');
+          receipt.imageId = evidence.imageId;
+          break;
+        case 'admin-preflight':
+          fields(evidence,'service previous backupReady ledgerClean');
+          requireAdmin(evidence.service === service && same(evidence.previous,auth.previous) &&
+            evidence.backupReady === true && evidence.ledgerClean === true,'预部署、备份或迁移账本核对失败');
+          break;
+        case 'admin-migrate':
+          fields(evidence,'exclusive applied');
+          requireAdmin(evidence.exclusive === true && same(evidence.applied,data.migrations),'迁移互斥或逐项回执不完整');
+          receipt.applied = data.migrations;
+          break;
+        case 'admin-deploy':
+          fields(evidence,'service imageId deploymentId');
+          requireAdmin(evidence.deploymentId===input.requestId,'缺少本次部署身份');
+          receipt.deploymentId = input.requestId;
+          requireAdmin(evidence.service === service && evidence.imageId === receipt.imageId,'部署身份不匹配');
+          deployed = true;
+          break;
+        case 'admin-health':
+        case 'admin-rollback':
+          if (action==='admin-rollback' && spec.firstInstall) {
+            requireAdmin(same(evidence,{service,imageId:receipt.imageId,deploymentId:receipt.deploymentId,absent:true}),
+              '新增后台未确认撤销');
+            receipt.removedNew = true;
+            break;
+          }
+          fields(evidence,'service imageId port path status');
+          requireAdmin(same(evidence,{service,imageId:input.imageId,port:spec.runtime.port,
+            path:spec.runtime.health,status:spec.runtime.status}),'服务身份或健康验证失败');
+          if (action === 'admin-health') receipt.healthy = true;
+          else receipt.restored = auth.previous;
+          break;
+        default: throw Error('未知后台动作');
+      }
+    }
+    step.durationMs = Date.now()-start;
+    step.status = 'done';
+    step.logs.push(action + ' 完成 · ' + auth.mode);
+    logs.push(...step.logs);
+    completedStepKeys.push(action);
+    receipt.actions.push({action,requestId:input.requestId});
+    progress(step);
+  }
+  try {
+    requireAdmin(text(root,'rev-parse','HEAD') === plan.gitCommit &&
+      !text(root,'status','--porcelain','--untracked-files=all') && !fs.existsSync(path.join(root,spec.build.jar)),
+      '后台执行必须使用干净候选工作树');
+    for (const step of plan.steps.filter(s=>!s.recoveryOnly)) await run(step);
+    return result(fixture?'DRY_RUN':'EXECUTED');
+  } catch (error) {
+    function recordFailure(reason) {
+      if (current) {
+        current.status = 'failed';
+        current.logs.push(reason.message);
+        receipt.failure = current.key;
+      }
+      logs.push(reason.message);
+    }
+    recordFailure(error);
+    if (!signal?.aborted && deployed && current?.key === 'admin-health' && spec.rollback !== 'stop') {
+      try {
+        await run(plan.steps.find(step=>step.key==='admin-rollback'));
+        return result('ROLLED_BACK');
+      } catch (failure) { recordFailure(failure); }
+    }
+    return result(writing && !fixture ? 'RECOVERY_REQUIRED' : signal?.aborted ? 'CANCELLED' : 'ERROR');
+  }
+}
+
+function checkMigrations(migrations,history,mode) {
+  if (!migrations.length) return;
+  const seen = new Set();
+  for (const entry of history) {
+    if ((mode === 'fixture') !== (entry.dryRun === true)) continue;
+    for (const item of entry.adminReceipt?.applied || []) {
+      seen.add(item.file);
+      seen.add(item.sha256);
+    }
+    for (const step of entry.stepSummary || []) {
+      if (step.key !== 'apply-database-migrations') continue;
+      for (const match of (step.logs || []).join('\n').matchAll(/^database_migration_applied=(\S+) sha256=([a-f0-9]{64})\r?$/gm)) {
+        seen.add(match[1]);
+        seen.add(match[2]);
+      }
+    }
+  }
+  for (const item of migrations) requireAdmin(!seen.has(item.file) && !seen.has(item.sha256),'共享迁移已有回执 ' + item.file);
+}
+
+module.exports = {checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "target": "admin",
+  "baseline": null,
+  "firstInstall": true,
+  "fixture": true,
+  "scope": {
+    "owned": {
+      "paths": [
+        "release/publisher/admin.json",
+        "release/publisher/admin-execution.json",
+        "release/publisher/checks/admin.test.mjs"
+      ],
+      "prefixes": [
+        "applications/hospital-admin/"
+      ]
+    },
+    "shared": {
+      "paths": [
+        "mvnw",
+        "applications/pom.xml",
+        "common/catalog.txt"
+      ],
+      "prefixes": []
+    },
+    "other": {
+      "paths": [],
+      "prefixes": [
+        "game/"
+      ]
+    }
+  },
+  "build": {
+    "maven": [
+      "./mvnw",
+      "-f",
+      "applications/pom.xml",
+      "-pl",
+      "hospital-admin",
+      "-am",
+      "package"
+    ],
+    "dockerfile": "applications/hospital-admin/Dockerfile",
+    "context": ".",
+    "jar": "applications/hospital-admin/target/hospital-admin.jar"
+  },
+  "runtime": {
+    "image": "hospital-admin",
+    "service": "hospital-admin",
+    "port": 8081,
+    "health": "/internal/health",
+    "status": 200,
+    "assets": "/admin-assets/"
+  },
+  "steps": [
+    "admin-source",
+    "admin-package",
+    "admin-image",
+    "admin-preflight",
+    "admin-deploy",
+    "admin-health"
+  ],
+  "rollback": "remove-new-admin-on-health-failure",
+  "database": "none"
+}

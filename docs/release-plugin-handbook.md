@@ -212,3 +212,32 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 核对 RECOVERED、historyId、baseline 全值和原历史不变，刷新控制台。旧资材仍应拒绝计划。保留原报告和 .service 下独占创建的 accepted-standalone-20261215.json 及首次正式写前追加的 .consumed 文件。依赖安装目录权限保护，损坏或中断须停查，禁止删除重置。无需签章、采集、登录、部署或重跑迁移。此次登记不证明数据库事务或完整镜像来源。
 
 给游戏侧的最简提示：仅更新 master 的 game-execution.json v2 基线至 PM 返回的完整 baseline，保留 EXECUTED 和完成证据，按该基线差异更新 release/release-impact.json 与 game.json 的 migrations，仅列核实未执行的新增 SQL。保持旧 SQL 不变，不加恢复文件，不执行发布。
+
+## 管理后台隔离接入
+
+应用按[后台协议](design/release-plugin-producer-v1.md)提交三份声明和检查。发布器控制台选择管理后台，使用环境授权的版本号和 master 候选。普通 dry run 仅预览。要执行隔离演练，应用须声明 fixture，环境另行授权并勾选后台演练。执行使用预览的完整提交与隔离工作树。回执在历史中按 admin 区分，记录源码提交、树、插件和执行摘要、检查身份、JAR SHA256、镜像 ID、部署及恢复结果。演练状态 DRY_RUN 不产生正式基线。首次正式发布仍禁止。
+
+环境在应用仓库外配置 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION，指向受保护 JSON 文件绝对路径。字段如下。
+
+| 字段 | 约束 |
+| --- | --- |
+| protocol、target、mode | admin-environment/v1、admin、fixture。production 模式不允许首次接入 |
+| candidate、comparison、tag | 完整 master 提交、独立比较提交、后台版本 |
+| runtime | 与应用对象完全一致，8081 和 /internal/health 仅为示例 |
+| noHistory、previous | 首次 true 和 null。后续 false 和含 target、commit、image、imageId 的旧后台身份 |
+| migrationOwner | 无迁移为 null，有授权迁移为 admin |
+| driver、driverSha256 | 环境拥有的独立 Node 文件绝对真实路径与小写 SHA256。禁止应用提供，禁止请求指定 |
+
+适配器由当前 Node 直接启动，在候选工作树读取 stdin 单一 JSON，stdout 仅返回 JSON，单次上限 300 秒和 64 KiB。请求的 protocol 为 admin-action/v1，逐项原样回传 protocol、requestId、action、target、mode、commit，另含 state 为 PASS 及 evidence。请求还含 tree、image、runtime、previous、build、packageArgs、migrations、database 以及已生成的 jarSha256、imageId。环境须独立校验身份并将操作限制于后台，夹具必须物理隔离。文件模拟器 test/fixtures/admin/driver.cjs 仅用于单测。
+
+| action | evidence 与环境责任 |
+| --- | --- |
+| admin-package | jarSha256。执行 packageArgs，发布器读取实际 JAR 复核 |
+| admin-image | image、imageId、jarSha256。只构建指定后台镜像 |
+| admin-preflight | service、previous、backupReady、ledgerClean。检查实际实例、备份、共享账本 |
+| admin-migrate | exclusive 为 true，applied 为有序 file、sha256 对象数组。由环境在同一数据库互斥锁下原子核对并记账，重复或并发必须拒绝 |
+| admin-deploy | service、imageId、deploymentId。以 requestId 标识本次部署，首次须排他创建 |
+| admin-health | service、imageId、port、path、status。核对实际部署与 HTTP |
+| admin-rollback | 回传部署的 deploymentId 作为请求约束，removeNew 为 true 时只撤销匹配的新服务并返回 service、imageId、deploymentId、absent 为 true。后续仅恢复 previous，按健康响应复核 |
+
+写入前重新核对。只有已确认部署后健康失败才执行声明的后台恢复。写入结果未知、取消、恢复失败应人工核对，禁止自动重试。安装级任务锁和已有回执检查不能替代跨实例数据库锁。待联调包括真实 Maven 与镜像构建、受保护的环境驱动、服务和健康端口、共享迁移唯一执行者与锁、首次正式批准、后台资源及访问控制。游戏独立模式需为 hospital_catalog_changed 预留支持 LISTEN 的 PostgreSQL 会话及连接池容量，通知不带道具或个人数据，保留目录版本轮询。此工作不配置路由或更新线上发布器。

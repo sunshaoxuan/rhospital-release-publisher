@@ -210,3 +210,15 @@ stage 和隔离演练使用相同传输实现。SSH 逐端读取历史对象完�
 本次已切换且仅静态交付末步失败的事故，按用户明确授权使用[手册](../release-plugin-handbook.md)的本机一次性登记，免用上一节的签章、采集和两个恢复 JSON。独立报告须覆盖两网关各 cold、warm、steam，允许 launched 未观测到首层。它仅补足这一步，不能证明完整包装器执行、镜像来源、数据库事务或代替现场门禁。
 
 独立状态 RECOVERED 与原始 RECOVERY_REQUIRED 并存。游戏 master 仍须在 game-execution.json v2 以 baseline.commit 明确指定登记的完整提交，baseline.status 沿用 EXECUTED，completed 各项须有原完成证据或本次末步补验。独立更新 release/release-impact.json，game.json 的 migrations 只按依赖顺序列出相对该基线的全部新增迁移，先核实未执行。禁止改写旧文件和更名复用旧哈希。正式部署首次写前复核并消费一次。无自动选版、重试或降级，其他事故保持原门禁。
+
+## admin 独立目标 v1（待联调）
+
+后台和游戏使用同一应用 Git，分别选择目标、版本和基线。注册入口为 release/publisher/admin.json，pluginId 为 hospital.admin，target 为 admin。执行声明为 release/publisher/admin-execution.json，影响评估为 release/release-impact.json 中的 targets.admin。参考 [插件](admin.example.json)、[执行声明](admin-execution.example.json)、[影响评估](admin-impact.example.json)。这三份文件描述小型夹具，应用必须换成实际输入、检查和运行参数。applications/targets.json 和应用拆分说明仅供归属复核。
+
+执行声明采用闭合字段，version 为 1。scope 的 owned、shared、other 均含 paths 精确路径和 prefixes 目录前缀。路径必须唯一归属，未映射或冲突时报错并指明文件，重命名两端分别检查。other 只表示本目标忽略。owned 和 shared 的在树文件须全部进入 Source 单元 inputs，包含打包入口、依赖、检查文件与两份声明。每个变化通过 coverage 映射，插件清单变更沿用 v1 元数据选择。影响评估文件本身不计入 coveredRuntimePaths。示例将该文件映射给检查单元，实际接入时可沿用文档静态检查。后台当前仅支持 source 单元。现场核验由 runtime 的 service、image、port、health、status 和 assets 声明。业务验证如需要额外现场协议须先扩展后接入。
+
+首次显式声明 firstInstall 和 fixture 均为 true，baseline 为 null，rollback 为 remove-new-admin-on-health-failure。发布器核对无后台正式历史、环境 noHistory 为 true、previous 为 null、独立授权比较提交为候选祖先。首次按完整目标输入和本次归属变化取并集，全部进入覆盖评估和选择。无历史正式首发继续阻断，不允许以游戏、演练或手填记录补基线。后续 firstInstall 为 false，baseline 写 last-admin-success 或上一成功完整提交。环境必须锁定同一后台提交、旧镜像名及 ID。失败策略可显式选 stop 或 previous-admin-on-health-failure。历史中断或待恢复需要人工核实。
+
+steps 顺序见模板，requiredChecks 精确包含这些步骤及入选 Source 单元，逐项说明理由。回滚是条件分支。无迁移时 database 为 none。有迁移时仅允许后续版本，脚本在 owned 范围且为本次变更，插件 migrations 按执行顺序列出，database 为 exclusive-ledger-forward-only，在 admin-preflight 后插入 admin-migrate 并登记影响评估。共享库脚本仅交给一个目标，另一目标不得再声明执行，环境须确认唯一执行者和共享账本。禁止恢复共享库快照。未落实跨目标互斥前不得授权迁移。
+
+后台在 Source 成功后按 build.maven 数组执行，末尾追加 -DskipTests，制品、Dockerfile 和根上下文按模板锁定。后台管理模板、编辑器和 /admin-assets/ 随镜像交付。公共物品图及 /img/store-item-icons/ 是共享读取路径。过渡期 combined 仍消费的旧后台资源必须保留游戏影响。共享输入按两个生产基线分别评估，禁止连发。游戏继续用根 Dockerfile，协同验收前维持 combined，后续显式 GAME_ASSEMBLY=game 时两阶段必须一致，产物 applications/hospital-game/target/hospital-game.jar。后台不传该参数。

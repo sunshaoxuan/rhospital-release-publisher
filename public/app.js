@@ -10,6 +10,7 @@
   const gitBranch = document.getElementById('git-branch');
   const gitCommit = document.getElementById('git-commit');
   const gitRefresh = document.getElementById('git-refresh');
+  const adminRehearsal = document.getElementById('admin-rehearsal');
   const dryRun = document.getElementById('dry-run');
   const remoteRehearsal = document.getElementById('remote-rehearsal');
   const remoteRehearsalNote = document.getElementById('remote-rehearsal-note');
@@ -28,7 +29,12 @@
   async function loadReleaseStatus() {
     const requestId=++outcomeRequestId;
     if(releaseTarget.value!=='game') {
-      outcomeData=null;outcomePanel.textContent='当前为论坛计划；此处游戏部署与补验收状态未加载。';return;
+      outcomeData=null;
+      if (releaseTarget.value==='admin') {
+        outcomePanel.textContent='后台独立交付，未读取游戏部署状态。';
+        return;
+      }
+      outcomePanel.textContent='当前为论坛计划；此处游戏部署与补验收状态未加载。';return;
     }
     try {
       const data=await requestJson('/api/release-status');
@@ -298,11 +304,17 @@
       releaseChangedOnly: true,
       dryRun: dryRun.checked,
       remoteRehearsal: remoteRehearsal.checked,
+      ...(releaseTarget.value==='admin'?{adminRehearsal:adminRehearsal.checked}:{}),
       includeStackDeploy: includeStack.checked
     };
   }
 
   function renderExecutionState(config) {
+    if (releaseTarget.value === 'admin') {
+      executionState.textContent = dryRun.checked ? adminRehearsal.checked ? '后台隔离演练' : '后台只读预览' : '后台正式执行';
+      executionState.className = dryRun.checked ? 'state dry-run-state' : 'state execute-state';
+      return;
+    }
     if (recoveryBlocked && releaseTarget.value === 'game') {
       executionState.textContent = '恢复阻断 · 只读';
       executionState.className = 'state dry-run-state';
@@ -321,6 +333,7 @@
     latestConfig = config;
     releaseTarget.value = config.releaseTarget || releaseTarget.value || 'game';
     const isForum = releaseTarget.value === 'forum';
+    const isAdmin = releaseTarget.value === 'admin';
     forumImageMode.value = config.forumImageMode || forumImageMode.value || 'build';
     forumImageModeField.hidden = !isForum;
     const reuseForumImage = isForum && forumImageMode.value === 'reuse';
@@ -356,17 +369,33 @@
     deployToggleLabel.textContent = isForum
       ? '执行论坛 Compose 发布'
       : '执行游戏 Swarm 热滚';
+    if (isAdmin) {
+      fields.currentTag.textContent = config.lastAdminCommit ? config.imageTag : '尚无后台正式记录';
+      fields.deploymentMode.textContent = '独立服务 hospital-admin';
+      fields.catalogSchemaVersion.textContent = '后台独立声明';
+      fields.imageHandling.textContent = '后台镜像内含管理静态资源';
+      deployToggleLabel.textContent = '完整后台流程';
+      outcomePanel.textContent = config.lastAdminCommit
+        ? '最近正式后台部署 · ' + config.imageTag + ' · ' + config.lastAdminCommit
+        : '尚无后台正式成功基线，禁止正式首发。演练需要应用声明与独立环境授权。';
+      setStaticValue(fields.productionImageFlow,config.imageTag ? '后台历史 · ' + config.imageTag : '无后台成功记录');
+    }
     renderRemoteRehearsal(config, isForum);
     renderExecutionState(config);
   }
 
   function renderRemoteRehearsal(config, isForum = releaseTarget.value === 'forum') {
-    const available = Boolean(config.remoteRehearsalAvailable) && !isForum;
+    const admin = releaseTarget.value === 'admin';
+    document.getElementById('admin-rehearsal-row').hidden = !admin;
+    document.getElementById('remote-rehearsal-row').hidden = admin;
+    adminRehearsal.disabled = !admin || !dryRun.checked;
+    if (adminRehearsal.disabled) adminRehearsal.checked = false;
+    const available = Boolean(config.remoteRehearsalAvailable) && !isForum && !admin;
     if (!available) {
       remoteRehearsal.checked = false;
     }
     remoteRehearsal.disabled = !available || !dryRun.checked;
-    remoteRehearsalNote.textContent = available
+    remoteRehearsalNote.textContent = admin ? '仅替换后台，不操作游戏和双网关。' : available
       ? '临时根目录创建、删除、恢复对象，并只读检查 Web 路由'
       : isForum
         ? '论坛目标不支持游戏前置演练'
@@ -424,6 +453,7 @@
     } : {};
     renderConfig({
       ...plan.config,
+      ...(plan.releaseTarget === 'admin' ? {lastAdminCommit:latestConfig?.lastAdminCommit,imageTag:latestConfig?.imageTag} : {}),
       ...remoteImageState,
       remoteRehearsalAvailable: latestConfig?.remoteRehearsalAvailable,
       suggestedTag: latestConfig ? latestConfig.suggestedTag : plan.appTag
@@ -581,6 +611,14 @@
         'forum-rollback-command'
       ] }
     ];
+    if (planSteps.length && planSteps.every(step=>step.key.startsWith('admin-'))) {
+      phaseDefinitions.splice(0,phaseDefinitions.length,
+        {key:'source',title:'后台源码',members:['admin-source']},
+        {key:'build',title:'后台构建',members:['admin-package','admin-image']},
+        {key:'data',title:'后台部署前核对',members:['admin-preflight','admin-migrate']},
+        {key:'switch',title:'后台部署与健康',members:['admin-deploy','admin-health']},
+        {key:'recovery',title:'后台恢复',members:['admin-rollback']});
+    }
     const definitionByStepKey = new Map();
     phaseDefinitions.forEach((definition, definitionIndex) => {
       definition.members.forEach(stepKey => definitionByStepKey.set(stepKey, definitionIndex));
@@ -655,6 +693,12 @@
     if (!analysis || !analysis.targets) {
       fields.changeAnalysis.textContent = '等待 Git 基线';
       fields.changeAnalysis.title = '';
+      return;
+    }
+    const admin = analysis.targets.admin;
+    if (admin) {
+      fields.changeAnalysis.textContent = '后台 ' + admin.changedPaths.length + ' 项 · ' + admin.note;
+      fields.changeAnalysis.title = admin.changedPaths.join('\n');
       return;
     }
     const game = analysis.targets.game || {};
@@ -923,6 +967,14 @@
           <div><span>最慢步骤</span><b>${escapeHtml(slowestStepLabel(item.slowestStep))}</b></div>
         </div>
       `;
+      if (item.releaseTarget === 'admin' && item.adminReceipt) {
+        const r = item.adminReceipt, row = document.createElement('p');
+        row.style.overflowWrap = 'anywhere';
+        row.textContent = [r.mode === 'fixture' ? '隔离演练' : '后台正式记录', '源码树 ' + r.tree,
+          '镜像 ID ' + (r.imageId || '未确认'), 'JAR SHA256 ' + (r.jarSha256 || '未确认'),
+          r.removedNew ? '已撤销新增后台服务' : r.restored ? '已复核恢复镜像 ' + r.restored.image : '候选健康 ' + (r.healthy ? '已确认' : '未确认')].join(' · ');
+        card.appendChild(row);
+      }
       for (const step of item.stepSummary || []) {
         if (!['stage-game-static-assets', 'rehearse-game-static-assets'].includes(step.key)) continue;
         for (const match of (step.logs || []).join('\n').matchAll(/^gateway_static_delta=.+$/gm)) {
@@ -1112,7 +1164,7 @@
       if (targetSwitched) {
         return;
       }
-      await loadRemoteTag(config, requestId);
+      if (releaseTarget.value !== 'admin') await loadRemoteTag(config, requestId);
       if (requestId !== configLoadRequestId) return;
       preparingConfig = false;
       const preview = await plan();
@@ -1142,7 +1194,7 @@
     if (requestId !== configLoadRequestId) return true;
     renderChangeAnalysis(analysis);
     const recommendedTarget = analysis.recommendedTarget;
-    if (allowAutomaticTarget
+    if (allowAutomaticTarget && releaseTarget.value !== 'admin'
         && (recommendedTarget === 'game' || recommendedTarget === 'forum')
         && releaseTarget.value !== recommendedTarget) {
       releaseTarget.value = recommendedTarget;
@@ -1204,6 +1256,7 @@
   }
 
   async function refreshProductionImageOnly() {
+    if (releaseTarget.value === 'admin') return;
     const config = latestConfig || {};
     const params = new URLSearchParams({
       releaseTarget: releaseTarget.value
@@ -1343,6 +1396,16 @@
   }
 
   function checkExecutionPreview(request) {
+    if (request.releaseTarget === 'admin') {
+      const sha = currentPlan?.gitCommit;
+      const valid = currentPlan?.releaseTarget === 'admin' && Boolean(currentPlan.previewId) &&
+        previewInputs === JSON.stringify(request) && /^[a-f0-9]{40}$/.test(sha) &&
+        currentPlan.changeAnalysis?.targetCommit === sha && currentPlan.dryRun === request.dryRun &&
+        currentPlan.adminRehearsal === request.adminRehearsal &&
+        (request.gitCommit === 'latest' || request.gitCommit === sha);
+      showExecutionFeedback(valid ? '锁定后台提交 ' + sha.slice(0,12) + ' · ' + currentPlan.imageTag : '等待后台预览',!valid);
+      return valid;
+    }
     if (request.releaseTarget === 'game' && recoveryBlocked) return false;
     if (!formalGame(request)) return true;
     const button = document.getElementById('execute-btn');
@@ -1420,6 +1483,7 @@
     // Freeze the preview identity before invalidating it. Never resolve latest at submission.
     if (currentPlan.recoveryTicket) request.recoveryTicket = currentPlan.recoveryTicket;
     if (formalGame(request)) request.gitCommit = currentPlan.gitCommit;
+    if (request.releaseTarget === 'admin') request.gitCommit = currentPlan.gitCommit;
     executionSubmitting = true;
     const executeBtn = document.getElementById('execute-btn');
     executeBtn.disabled = true;
@@ -1705,7 +1769,18 @@
   appTag.addEventListener('input', () => {
     appTagEdited = true;
   });
+  adminRehearsal.addEventListener('change', () => {
+    renderExecutionState(latestConfig);
+    plan().catch(error => setStatus(error.message,'error'));
+  });
   releaseTarget.addEventListener('change', () => {
+    adminRehearsal.checked = false;
+    if (releaseTarget.value === 'admin') {
+      dryRun.checked = true;
+      includeStack.checked = true;
+      remoteRehearsal.checked = false;
+      forumImageMode.value = 'build';
+    }
     loadConfig(true, false).catch(error => setStatus(error.message, 'error'));
   });
   forumImageMode.addEventListener('change', () => {

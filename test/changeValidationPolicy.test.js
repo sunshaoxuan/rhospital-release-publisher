@@ -30,7 +30,7 @@ test('gateway route implementation and tests share one plan check',()=>{
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);
- assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-console','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
+ assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
  assert.deepEqual(keys(['scripts/game-service-recovery.py']),['publisher-recovery']);
 });
 
@@ -87,7 +87,7 @@ test('formal Source integration has its own unchanged consumer scope',()=>{
  assert.deepEqual(keys(['test/releasePublisherCore.test.js']),['publisher-plan']);
  assert.deepEqual(keys(['server.js']),['publisher-console','publisher-plan']);
  const checks=planChanges('publisher',['src/releasePublisherCore.js']).checks;
- assert.deepEqual(checks.map(check=>check.key),['publisher-console','publisher-recovery','publisher-plan','publisher-source']);
+ assert.deepEqual(checks.map(check=>check.key),['publisher-admin','publisher-console','publisher-recovery','publisher-plan','publisher-source']);
  assert(checks.find(check=>check.key==='publisher-source').tests.includes('test/fullGateScope.test.js'));
  assert.deepEqual(keys(['src/releasePlanSources.js']),checks.map(check=>check.key));
  assert.deepEqual(keys(['test/releasePlanSources.test.js']),['publisher-plan']);
@@ -107,4 +107,14 @@ test('recovery verifier owns signed ingress, runner, observer and joint inputs e
  for(const file of files)assert.equal(checks[0].inputs.filter(f=>f===file).length,1);
  assert.equal(checks[0].tests.filter(f=>f==='test/gameRecovery.test.js').length,1);
  assert.throws(()=>keys(['scripts/unknown-review.cjs']),/UNMAPPED/);
+});
+
+test('admin owns its fixtures once and does not consume game evidence',()=>{
+ const files=['test/adminRelease.test.js','docs/design/admin.example.json','test/fixtures/admin/driver.cjs'];
+ const checks=planChanges('publisher',[...files,...files]).checks;
+ assert.deepEqual(checks.map(c=>c.key),['publisher-admin']);
+ assert.deepEqual(checks[0].tests,[files[0]]);
+ for(const file of [...files,'src/adminRelease.js','src/releasePluginCandidate.js'])assert(checks[0].inputs.includes(file));
+ assert(!checks[0].inputs.some(f=>f.startsWith('docs/evidence/')));
+ assert.deepEqual(keys(['src/adminRelease.js']),['publisher-admin','publisher-plugin','publisher-source']);
 });

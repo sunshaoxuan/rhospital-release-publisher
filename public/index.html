@@ -42,6 +42,7 @@
         <select id="release-target" name="releaseTarget">
           <option value="game">游戏后端</option>
           <option value="forum">论坛</option>
+          <option value="admin">管理后台</option>
         </select>
       </div>
       <div class="field" id="forum-image-mode-field" hidden>
@@ -75,6 +76,10 @@
       <label class="check-row">
         <input id="dry-run" type="checkbox" checked>
         dry run
+      </label>
+      <label class="check-row" id="admin-rehearsal-row" hidden>
+        <input id="admin-rehearsal" type="checkbox">
+        执行已授权的后台隔离演练
       </label>
       <label class="check-row" id="remote-rehearsal-row">
         <input id="remote-rehearsal" type="checkbox" disabled>
