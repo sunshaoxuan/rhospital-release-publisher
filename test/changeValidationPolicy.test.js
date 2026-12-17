@@ -30,7 +30,7 @@ test('gateway route implementation and tests share one plan check',()=>{
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);
- assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
+ assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
  assert.deepEqual(keys(['scripts/game-service-recovery.py']),['publisher-recovery']);
 });
 
@@ -117,4 +117,16 @@ test('admin owns its fixtures once and does not consume game evidence',()=>{
  for(const file of [...files,'src/adminRelease.js','src/releasePluginCandidate.js'])assert(checks[0].inputs.includes(file));
  assert(!checks[0].inputs.some(f=>f.startsWith('docs/evidence/')));
  assert.deepEqual(keys(['src/adminRelease.js']),['publisher-admin','publisher-plugin','publisher-source']);
+});
+
+test('diagnostic display selects direct consumers once without importing unrelated evidence',()=>{
+ const source='src/releaseDiagnostics.js',leaf='test/releaseDiagnostics.test.js';
+ assert.deepEqual(keys([source,source,leaf]),['publisher-console','publisher-diagnostics','publisher-outcome','publisher-plan']);
+ assert.deepEqual(keys([leaf]),['publisher-diagnostics']);
+ const checks=planChanges('publisher',[source]).checks;
+ for(const check of checks)assert.equal(check.inputs.filter(f=>f===source).length,1);
+ const diagnostic=checks.find(c=>c.key==='publisher-diagnostics');
+ assert.deepEqual(diagnostic.tests,[leaf]);
+ assert.deepEqual(diagnostic.inputs,[source,leaf]);
+ assert(!keys(['public/app.js','scripts/read-game-runtime-status.py']).includes('publisher-diagnostics'));
 });

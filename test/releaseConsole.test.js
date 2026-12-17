@@ -643,3 +643,16 @@ test('read-only recovery discards plans and details, ignores stale history and b
  assert.equal(c.recoveryRecord,null);assert.match(node('recovery-note').textContent,/历史读取失败/);
  assert.deepEqual(h.calls.slice(1).map(x=>[x.url,x.options]),Array(3).fill(['/api/history?page=1&limit=10',undefined]));
 });
+
+test('failure facts and recovery stay visible ahead of optional semantic scores',()=>{
+ const app=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
+ const context={escapeHtml:value=>String(value).replaceAll('<','&lt;')};
+ vm.runInNewContext(app.slice(app.indexOf('  function failureMarkup('),app.indexOf('  function renderHistory(')),context);
+ const html=context.diagnosticMarkup({title:'发布失败',firstFailure:{title:'验证源码 <测试>'},
+  failureHint:{text:'连接引擎失败',action:'检查引擎'},rollback:{text:'尚未部署'},
+  semantic:{status:'AVAILABLE',category:'模型类别',scores:[{label:'辅助',score:0.99}]}});
+ const visible=html.split('<details')[0];
+ assert.match(visible,/连接引擎失败.*失败步骤：验证源码 &lt;测试>.*检查引擎.*尚未部署/s);
+ assert.doesNotMatch(visible,/模型类别|99.0%|<测试>/);
+ assert.match(html,/语义辅助判断.*模型类别.*99.0%/s);
+});

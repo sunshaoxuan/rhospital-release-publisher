@@ -64,6 +64,79 @@ function stepFamily(key) {
   return 'preparation';
 }
 
+// Local display vocabulary only. Keep these facts out of SIGNALS and modelEvidence.
+const FAILURE_HINTS = {
+  DESKTOP_LINUX: ['无法连接本机 Docker Desktop 的 Linux 引擎',
+    '启动 Docker Desktop，检查 Linux 引擎是否已运行，再在发布器所在电脑运行 docker info，确认能看到 Server 信息。'],
+  DESKTOP_ACCESS: ['当前账号无权访问本机 Docker Desktop 的 Linux 引擎',
+    '检查发布器运行账号的 Docker Desktop 访问权限，用同一账号运行 docker info 验证。'],
+  DOCKER_ENDPOINT: ['无法连接指定的 Docker 引擎',
+    '检查发布器使用的 Docker 上下文、目标地址和引擎状态，再用相同配置运行 docker info。'],
+  DOCKER_ACCESS: ['访问 Docker 引擎时权限被拒绝',
+    '核对发布器运行账号和目标引擎的访问权限，再用相同配置运行 docker info。'],
+  DOCKER_MISSING: ['发布器找不到 Docker 客户端',
+    '检查 Docker 客户端安装位置和发布器运行账号的 PATH。'],
+  SSH_AUTH: ['SSH 身份验证失败', '核对目标主机、登录账号和已授权的密钥。'],
+  SSH_REFUSED: ['目标主机拒绝了 SSH 连接', '检查目标地址、SSH 端口和服务监听状态。'],
+  NO_SPACE: ['写入失败，存储空间不足', '检查该步骤写入位置的可用空间和文件系统配额。'],
+  UNMAPPED_PLUGIN_CHANGE: ['变更文件没有对应的插件检查', '请应用维护者核对插件覆盖范围和检查输入。'],
+  UNKNOWN: ['现有证据不足，无法确定具体原因', '核对失败步骤的首条错误及其前后输出，分享前请先脱敏。']
+};
+
+function primaryFailure(step) {
+  return step?.status === 'failed' && stepFamily(step.key || '') !== 'recovery';
+}
+
+function failureCode(step) {
+  const lines = outputLines(Array.isArray(step.logs) ? step.logs : [])
+    .map(line => line.replace(/^(?:ERROR:|\[ERROR\])\s*/i, ''));
+  const source = ['validate-game-source-impact', 'validate-forum-source'].includes(step.key);
+  for (const [index, line] of lines.entries()) {
+    const docker = line.match(/^(?:failed to connect to the docker API at|cannot connect to the docker daemon at)\s+(\S+)/i);
+    if (docker) {
+      const denied = /access is denied|permission denied|访问被拒绝|拒绝访问/i.test(line);
+      const localPipe = /^npipe:\/{4}\.\/pipe\/dockerDesktopLinuxEngine[;,.]?$/i.test(docker[1]);
+      const previous = lines[index - 1] || '';
+      const localProbe = /^PLUGIN_CANDIDATE_BLOCKED:\s*Command failed:\s*(?:[A-Z]:\\[^\r\n]*\\)?docker(?:\.exe)?\s+info(?:\s|$)/i.test(previous)
+        && !/(?:--host|--context|\s-H\b|\b(?:tcp|ssh|https?):\/\/)/i.test(previous);
+      if (source && localPipe && localProbe) return denied ? 'DESKTOP_ACCESS' : 'DESKTOP_LINUX';
+      return denied ? 'DOCKER_ACCESS' : 'DOCKER_ENDPOINT';
+    }
+    if (/^permission denied while trying to connect to the docker (?:daemon|API)\b/i.test(line)) return 'DOCKER_ACCESS';
+    if (source && /^PLUGIN_CANDIDATE_BLOCKED:\s*spawn(?:Sync)? (?:docker(?:\.exe)?|[A-Z]:\\.*\\docker\.exe) ENOENT$/i.test(line)) return 'DOCKER_MISSING';
+    if (source && /^PLUGIN_CANDIDATE_BLOCKED:\s*UNMAPPED_PLUGIN_CHANGE: /i.test(line)) return 'UNMAPPED_PLUGIN_CHANGE';
+    if (/^(?:\S+@\S+: )?Permission denied \((?:publickey|password|keyboard-interactive)[^)]*\)\.?$/i.test(line)) return 'SSH_AUTH';
+    if (/^ssh: connect to host \S+ port \d+: Connection refused$/i.test(line)) return 'SSH_REFUSED';
+    if (/^(?:write |failed to write |ENOSPC: ).*\bno space left on device\b/i.test(line)) return 'NO_SPACE';
+  }
+  return 'UNKNOWN';
+}
+
+function explainFailure(code) {
+  const [text, action] = FAILURE_HINTS[code];
+  return {code, text, action};
+}
+
+// History is also used for recovery. Never edit the stored object or replace its decision.
+function displayDiagnostics(record) {
+  const stored = record.diagnostics;
+  if (!['ERROR', 'ROLLED_BACK', 'RECOVERY_REQUIRED'].includes(record.status)) return stored;
+  const steps = Array.isArray(record.stepSummary) ? record.stepSummary : [];
+  const failed = steps.find(primaryFailure);
+  if (!failed) return stored;
+  if (!stored) return buildReleaseDiagnostics(record, 'retained_history');
+  const key = stored.firstFailure?.stepKey || stored.firstFailure?.key;
+  if (key && key !== failed.key) return stored;
+  const saved = stored.failureHint?.code;
+  const code = Object.hasOwn(FAILURE_HINTS, saved) && saved !== 'UNKNOWN' ? saved : failureCode(failed);
+  if (code === 'UNKNOWN' && stored.rootCause) return stored;
+  const hint = explainFailure(code);
+  const firstFailure = {...stored.firstFailure, stepKey:failed.key, status:'failed',
+    title:stored.firstFailure?.title || failed.title || failed.key};
+  return {...stored, firstFailure,
+    failureHint:hint, summary:hint.text, nextAction:hint.action, scope:stored.failureHint ? stored.scope : 'retained_history'};
+}
+
 function buildReleaseDiagnostics(result, scope = 'execution') {
   const steps = result.plan?.steps || result.stepSummary || [];
   const observations = [];
@@ -118,18 +191,23 @@ function buildReleaseDiagnostics(result, scope = 'execution') {
   const nextAction = firstFailure ? `先查看「${firstFailure.title}」的原始日志。${actions[firstFailure.family] || '根据失败校验补充证据，再决定修复与重试。'}`
     : hasWarnings ? '逐项复核提示步骤；异常文本是否影响业务需要原始证据确认。'
       : outcome === 'SUCCESS' ? '本次计划检查已完成，按业务验收范围继续确认。' : summary;
-  const evidenceLines = steps.flatMap(step => outputLines(step.logs));
-  const startupFailure = evidenceLines.some(line => /^game_startup_contract=FAIL\b/.test(line));
-  const startupRejected = evidenceLines.some(line => /^game_startup_contract=FAIL\b.*reason=(candidate_signing_checker_failed|missing_or_duplicate|below_minimum)\b/.test(line));
-  const immutableFailure = evidenceLines.some(line => /ERROR: rollback requires an immutable compatible image/.test(line));
+  const failedStep = steps.find(primaryFailure);
+  const evidenceLines = outputLines(failedStep?.logs);
+  const startupFailure = failedStep?.key === 'validate-game-startup-contract' && evidenceLines.some(line => /^game_startup_contract=FAIL\b/.test(line));
+  const startupRejected = startupFailure && evidenceLines.some(line => /^game_startup_contract=FAIL\b.*reason=(candidate_signing_checker_failed|missing_or_duplicate|below_minimum)\b/.test(line));
+  const immutableFailure = steps.some(step => outputLines(step.logs).some(line =>
+    /ERROR: rollback requires an immutable compatible image/.test(line)));
   const rootCause = startupRejected ? {code:'LOGIN_CONFIGURATION', text:'候选拒绝了实际登录签名配置：请核对既有配置来源、长度和冲突。'}
     : startupFailure ? {code:'LOGIN_PREFLIGHT_EVIDENCE',text:'候选登录签名预检未完成，或配置、镜像及策略身份发生变化。'} : null;
   const recoveryAction = immutableFailure
     ? '旧镜像引用未通过不可变身份检查。先运行 scripts/game-service-recovery.mjs 生成只读恢复计划，核对备份、digest、兼容性和服务版本后单独批准服务恢复；不要重放数据库恢复。'
     : null;
-  return {version: 1, scope, outcome, title, summary: rootCause?.text || summary,
+  const hint = failedStep && !rootCause && ['FAILED','ROLLED_BACK','RECOVERY_REQUIRED'].includes(outcome)
+    ? explainFailure(failureCode(failedStep)) : null;
+  return {version: 1, scope, outcome, title, summary: rootCause?.text || hint?.text || summary,
+    ...(hint ? {failureHint:hint} : {}),
     nextAction: startupRejected ? '核验并接入既有有效登录签名配置，再重新校验；不要临时生成新密钥或跳过校验。'
-      : startupFailure ? '核对候选配置绑定、验证任务调度与清理结果，重新取得同一候选的完整PASS证据；不要直接切换。' : recoveryAction || nextAction,
+      : startupFailure ? '核对候选配置绑定、验证任务调度与清理结果，重新取得同一候选的完整PASS证据；不要直接切换。' : hint?.action || recoveryAction || nextAction,
     rootCause, recoveryAction, firstFailure, observations,
     rollback, cutoverCommitted, hasWarnings,
     semantic: {status: 'NOT_CONFIGURED', reason: '语义辅助诊断尚未配置。'}};
@@ -218,4 +296,4 @@ async function addSemanticDiagnosis(diagnostic, env = process.env, options = {})
   } finally { clearTimeout(timer); }
 }
 
-module.exports = {buildReleaseDiagnostics, addSemanticDiagnosis, modelEvidence, parseScores, loadProtectedDiagnosticConfig};
+module.exports = {displayDiagnostics, buildReleaseDiagnostics, addSemanticDiagnosis, modelEvidence, parseScores, loadProtectedDiagnosticConfig};

@@ -144,3 +144,92 @@ test('protected credential load failure is explicit and does not trigger inferen
   assert.equal(diagnostic.semantic.code, 'INVALID_CONFIG');
   assert.equal(diagnostic.outcome, 'FAILED');
 });
+
+const {displayDiagnostics} = require('../src/releaseDiagnostics');
+const sourceKey = 'validate-game-source-impact';
+const probe = String.raw`PLUGIN_CANDIDATE_BLOCKED: Command failed: C:\Program Files\Docker\Docker\resources\bin\docker.exe info --format {{.ID}}|{{.OSType}}`;
+const pipe = 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: ';
+const missing = pipe + 'The system cannot find the file specified.';
+const sourceFailure = (...logs) => buildReleaseDiagnostics(result('ERROR',[step(sourceKey,'failed',logs)]));
+
+test('first local Docker probe supplies safe facts independently of the model', async () => {
+  const diagnostic = sourceFailure('ERROR: '+probe+'\r\n'+missing,'password=PRIVATE_VALUE');
+  assert.equal(diagnostic.summary,'无法连接本机 Docker Desktop 的 Linux 引擎');
+  assert.match(diagnostic.nextAction,/启动 Docker Desktop.*Linux 引擎.*docker info/);
+  assert.equal(diagnostic.firstFailure.stepKey,sourceKey);
+  assert.equal(diagnostic.rollback.code,'BEFORE_DEPLOY');
+  const scored = await addSemanticDiagnosis(diagnostic,env,{fetch:async()=>({ok:true,json:async()=>response()})});
+  assert.equal(scored.semantic.status,'AVAILABLE');
+  assert.deepEqual(scored.failureHint,diagnostic.failureHint);
+  assert.deepEqual(modelEvidence(diagnostic),modelEvidence(sourceFailure('ERROR: unknown')));
+  assert.doesNotMatch(JSON.stringify(scored),/PRIVATE_VALUE|Command failed|\.exe|npipe|OSType|Program Files/);
+});
+
+test('only matching endpoint, operation and permission evidence yields local guidance',()=>{
+  for(const [lines,code] of [
+    [[probe,pipe+'Access is denied.'],'DESKTOP_ACCESS'],
+    [[probe,'failed to connect to the docker API at tcp://PRIVATE_VALUE:2376; connection refused'],'DOCKER_ENDPOINT'],
+    [[probe.replace('info','--context remote info'),missing],'DOCKER_ENDPOINT'],
+    [[probe.replace('info','info --host ssh://PRIVATE_VALUE'),missing],'DOCKER_ENDPOINT'],
+    [['Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'],'DOCKER_ENDPOINT'],
+    [['permission denied while trying to connect to the Docker daemon socket'],'DOCKER_ACCESS'],
+    [['PLUGIN_CANDIDATE_BLOCKED: spawn docker ENOENT'],'DOCKER_MISSING'],
+    [['login@PRIVATE_VALUE: Permission denied (publickey).'],'SSH_AUTH'],
+    [['ssh: connect to host PRIVATE_VALUE port 22: Connection refused'],'SSH_REFUSED'],
+    [['write /PRIVATE_VALUE: no space left on device'],'NO_SPACE'],
+    [[probe],'UNKNOWN'],[['[RUN] '+probe+'\n'+missing],'UNKNOWN'],
+    [['[VALIDATE] '+probe+'\n'+missing],'UNKNOWN'],[['echo '+missing],'UNKNOWN'],
+    [['ERROR: PRIVATE_VALUE dockerDesktopLinuxEngine'],'UNKNOWN']
+  ]){
+    const hint=sourceFailure(...lines).failureHint;
+    assert.equal(hint.code,code);
+    assert.doesNotMatch(JSON.stringify(hint),/PRIVATE_VALUE|启动 Docker Desktop|npipe|Command failed/);
+  }
+  const remote=buildReleaseDiagnostics(result('ERROR',[step('read-remote-compose','failed',[probe,missing])]));
+  assert.equal(remote.failureHint.code,'DOCKER_ENDPOINT');
+});
+
+test('success, other steps, rollback output and aggregate logs cannot supply the cause',()=>{
+  const logs=[probe,missing];
+  const entries=[step(sourceKey,'done',logs),step('build-image','failed',['ERROR: unknown']),
+    step('game-rollback-command','failed',logs)];
+  const diagnostic=buildReleaseDiagnostics(result('RECOVERY_REQUIRED',entries,{logs}));
+  assert.equal(diagnostic.firstFailure.stepKey,'build-image');
+  assert.equal(diagnostic.failureHint.code,'UNKNOWN');
+  assert.equal(diagnostic.rollback.code,'FAILED');
+  assert.equal(diagnostic.outcome,'RECOVERY_REQUIRED');
+  assert.equal(buildReleaseDiagnostics(result('EXECUTED',entries.slice(0,1))).failureHint,undefined);
+});
+
+test('legacy read supplements only the matching first failure without changing history or recovery',()=>{
+  const stored=sourceFailure('ERROR: unknown');
+  delete stored.failureHint;
+  stored.summary='旧说明';
+  const record={status:'ROLLED_BACK',diagnostics:{...stored,outcome:'ROLLED_BACK',rollback:{code:'COMPLETED',text:'回滚已确认'}},
+    stepSummary:[step(sourceKey,'failed',[probe,missing])]};
+  const before=JSON.stringify(record);
+  const shown=displayDiagnostics(record);
+  assert.equal(shown.scope,'retained_history');
+  assert.equal(shown.failureHint.code,'DESKTOP_LINUX');
+  assert.deepEqual(shown.rollback,record.diagnostics.rollback);
+  assert.equal(shown.outcome,'ROLLED_BACK');
+  assert.deepEqual(modelEvidence(JSON.parse(before).diagnostics),modelEvidence(record.diagnostics));
+  assert.equal(JSON.stringify(record),before);
+  assert.equal(displayDiagnostics({...record,diagnostics:null}).failureHint.code,'DESKTOP_LINUX');
+  assert.equal(displayDiagnostics({...record,stepSummary:[step('other','failed',[probe,missing])]}).failureHint,undefined);
+  assert.equal(displayDiagnostics({...record,stepSummary:[step(sourceKey,'failed',[])]}).failureHint.code,'UNKNOWN');
+  const saved=sourceFailure(probe,missing);
+  assert.equal(displayDiagnostics({...record,diagnostics:saved,stepSummary:[step(sourceKey,'failed',[])]}).failureHint.code,'DESKTOP_LINUX');
+});
+
+test('known startup causes and independent recovery instructions keep their own evidence',()=>{
+  const login=step('validate-game-startup-contract','failed',['game_startup_contract=FAIL reason=missing_or_duplicate']);
+  assert.equal(buildReleaseDiagnostics(result('ERROR',[login])).rootCause.code,'LOGIN_CONFIGURATION');
+  const diagnostic=buildReleaseDiagnostics(result('RECOVERY_REQUIRED',[
+    {...login,status:'done'},step(sourceKey,'failed',[probe,missing]),
+    step('game-rollback-command','failed',['ERROR: rollback requires an immutable compatible image'])
+  ]));
+  assert.equal(diagnostic.failureHint.code,'DESKTOP_LINUX');
+  assert.equal(diagnostic.rollback.code,'FAILED');
+  assert.match(diagnostic.recoveryAction,/不要重放数据库恢复/);
+});
