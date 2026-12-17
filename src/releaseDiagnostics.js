@@ -87,6 +87,11 @@ function primaryFailure(step) {
   return step?.status === 'failed' && stepFamily(step.key || '') !== 'recovery';
 }
 
+function localInfoProbe(command) {
+  return /^PLUGIN_CANDIDATE_BLOCKED:\s*Command failed:\s*(?:[A-Z]:\\[^\r\n]*\\)?docker(?:\.exe)?\s+info(?:\s|$)/i.test(command)
+    && !/(?:--host|--context|\s-[Hc]|\b(?:tcp|ssh|https?):\/\/)/i.test(command);
+}
+
 function failureCode(step) {
   const lines = outputLines(Array.isArray(step.logs) ? step.logs : [])
     .map(line => line.replace(/^(?:ERROR:|\[ERROR\])\s*/i, ''));
@@ -96,10 +101,19 @@ function failureCode(step) {
     if (docker) {
       const denied = /access is denied|permission denied|访问被拒绝|拒绝访问/i.test(line);
       const localPipe = /^npipe:\/{4}\.\/pipe\/dockerDesktopLinuxEngine[;,.]?$/i.test(docker[1]);
-      const previous = lines[index - 1] || '';
-      const localProbe = /^PLUGIN_CANDIDATE_BLOCKED:\s*Command failed:\s*(?:[A-Z]:\\[^\r\n]*\\)?docker(?:\.exe)?\s+info(?:\s|$)/i.test(previous)
-        && !/(?:--host|--context|\s-H\b|\b(?:tcp|ssh|https?):\/\/)/i.test(previous);
-      if (source && localPipe && localProbe) return denied ? 'DESKTOP_ACCESS' : 'DESKTOP_LINUX';
+      if (source && localPipe) {
+        const previous = lines[index - 1] || '';
+        if (localInfoProbe(previous)) return denied ? 'DESKTOP_ACCESS' : 'DESKTOP_LINUX';
+        // stderr may arrive before the plugin repeats the same error with its command.
+        // Never borrow a probe across a different message or a conflicting command.
+        if (!/^PLUGIN_CANDIDATE_BLOCKED:/i.test(previous)) {
+          let next = index + 1;
+          while (lines[next] === line) next++;
+          if (lines[next + 1] === line && localInfoProbe(lines[next])) {
+            return denied ? 'DESKTOP_ACCESS' : 'DESKTOP_LINUX';
+          }
+        }
+      }
       return denied ? 'DOCKER_ACCESS' : 'DOCKER_ENDPOINT';
     }
     if (/^permission denied while trying to connect to the docker (?:daemon|API)\b/i.test(line)) return 'DOCKER_ACCESS';
@@ -128,7 +142,12 @@ function displayDiagnostics(record) {
   const key = stored.firstFailure?.stepKey || stored.firstFailure?.key;
   if (key && key !== failed.key) return stored;
   const saved = stored.failureHint?.code;
-  const code = Object.hasOwn(FAILURE_HINTS, saved) && saved !== 'UNKNOWN' ? saved : failureCode(failed);
+  let code = saved;
+  if (!Object.hasOwn(FAILURE_HINTS, saved) || saved === 'UNKNOWN') code = failureCode(failed);
+  else if (saved === 'DOCKER_ENDPOINT') {
+    const observed = failureCode(failed);
+    if (observed === 'DESKTOP_LINUX' || observed === 'DESKTOP_ACCESS') code = observed;
+  }
   if (code === 'UNKNOWN' && stored.rootCause) return stored;
   const hint = explainFailure(code);
   const firstFailure = {...stored.firstFailure, stepKey:failed.key, status:'failed',

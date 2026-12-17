@@ -233,3 +233,49 @@ test('known startup causes and independent recovery instructions keep their own 
   assert.equal(diagnostic.rollback.code,'FAILED');
   assert.match(diagnostic.recoveryAction,/不要重放数据库恢复/);
 });
+
+test('raw stderr preceding identical plugin output refines live and saved generic Docker hints',()=>{
+  const logs=['[START] source','[RUN] command','[RUNNING] waiting',missing,'[RUNNING] waiting',
+    probe+'\n'+missing+'\n','ERROR: '+missing+'\n'+probe+'\n'+missing+'\n'];
+  const live=sourceFailure(...logs);
+  assert.equal(live.failureHint.code,'DESKTOP_LINUX');
+  assert.equal(live.summary,'无法连接本机 Docker Desktop 的 Linux 引擎');
+  assert.match(live.nextAction,/启动 Docker Desktop.*docker info/);
+  const stored=sourceFailure(missing);
+  assert.equal(stored.failureHint.code,'DOCKER_ENDPOINT');
+  for(const diagnostics of [stored,{...stored,failureHint:undefined}]) {
+    const record={status:'ERROR',diagnostics,stepSummary:[step(sourceKey,'failed',logs)]};
+    const before=JSON.stringify(record);
+    const shown=displayDiagnostics(record);
+    assert.deepEqual(shown.failureHint,live.failureHint);
+    assert.deepEqual(shown.rollback,stored.rollback);
+    assert.equal(JSON.stringify(record),before);
+  }
+});
+
+test('duplicate refinement requires the same pipe error and a local probe without intervening failures',()=>{
+  const denied=pipe+'Access is denied.';
+  const remote='failed to connect to the docker API at tcp://example.invalid:2376; connection refused';
+  const remoteProbe=probe.replace('info','--context remote info');
+  for(const [logs,expected] of [
+    [[missing,probe,remote],'DOCKER_ENDPOINT'],
+    [[missing,probe.replace('info','info -c other'),missing],'DOCKER_ENDPOINT'],
+    [[remote,probe,missing],'DOCKER_ENDPOINT'],
+    [[missing,remoteProbe,missing,probe,missing],'DOCKER_ENDPOINT'],
+    [[remoteProbe,missing,probe,missing],'DOCKER_ENDPOINT'],
+    [[missing,remote,probe,missing],'DOCKER_ENDPOINT'],
+    [[missing,probe,denied],'DOCKER_ENDPOINT'],
+    [[denied,probe,missing],'DOCKER_ACCESS'],
+    [[denied,probe,denied],'DESKTOP_ACCESS'],
+    [[missing,missing,probe,missing],'DESKTOP_LINUX'],
+    [[missing,probe],'DOCKER_ENDPOINT'],
+    [[missing,'[RUN] '+probe,missing],'DOCKER_ENDPOINT']
+  ])assert.equal(sourceFailure(...logs).failureHint.code,expected);
+  const saved=sourceFailure(missing);
+  for(const logs of [[],[remote,probe,missing],[missing,remoteProbe,missing]]) {
+    const record={status:'ERROR',diagnostics:saved,stepSummary:[step(sourceKey,'failed',logs)]};
+    assert.equal(displayDiagnostics(record).failureHint.code,'DOCKER_ENDPOINT');
+  }
+  const record={status:'ERROR',diagnostics:sourceFailure(denied),stepSummary:[step(sourceKey,'failed',[missing,probe,missing])]};
+  assert.equal(displayDiagnostics(record).failureHint.code,'DOCKER_ACCESS');
+});
