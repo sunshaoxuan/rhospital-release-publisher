@@ -162,3 +162,19 @@ test('standalone status distinguishes the original failure from the accepted bas
  assert(!html.includes('待恢复'));
  assert.match(view.markup({latestHistory}),/待恢复/);
 });
+
+test('overview shows retained Docker facts and next action without command, endpoint or scores',()=>{
+ const key='validate-game-source-impact';
+ const record={status:'ERROR',id:'old',diagnostics:{firstFailure:{stepKey:key,errorText:true,signals:[]},
+  semantic:{category:'PRIVATE_CATEGORY'}},stepSummary:[{key,status:'failed',title:'验证本次源码影响范围',logs:[
+   'PLUGIN_CANDIDATE_BLOCKED: Command failed: docker.exe info --format PRIVATE_FORMAT\nfailed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.',
+   'password=PRIVATE_VALUE']}]};
+ const before=JSON.stringify(record);
+ const latestHistory=historyView(record);
+ const html=view.markup({latestHistory},now);
+ assert.match(html,/失败步骤：验证本次源码影响范围/);
+ assert.match(html,/无法连接本机 Docker Desktop 的 Linux 引擎/);
+ assert.match(html,/启动 Docker Desktop.*docker info/);
+ assert.doesNotMatch(JSON.stringify(latestHistory)+html,/PRIVATE_|Command failed|\.exe|npipe|password/);
+ assert.equal(JSON.stringify(record),before);
+});

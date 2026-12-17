@@ -1,0 +1,18 @@
+{
+  "browser": "156.0.8078.79",
+  "fixture": true,
+  "historyBefore": "a985c3c8a9a2b673896a423ae7bc6b46db618475e71e4cab5778c3d7167ff2ac",
+  "historyAfter": "a985c3c8a9a2b673896a423ae7bc6b46db618475e71e4cab5778c3d7167ff2ac",
+  "views": [
+    "overview",
+    "history",
+    "mobile",
+    "execution"
+  ],
+  "historyReads": 1,
+  "statusReads": 3,
+  "diagnoseRequests": 0,
+  "executeRequests": 0,
+  "console": [],
+  "pageErrors": []
+}

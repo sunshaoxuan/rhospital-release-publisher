@@ -109,7 +109,8 @@ const groups=[
  {key:'publisher-runner',tests:['test/changeValidationRunner.test.js'],inputs:[...POLICY_FILES,...pluginInputs,'src/releasePluginDocuments.js','.gitattributes','test/changeValidationRunner.test.js']},
  {key:'publisher-admin',tests:['test/adminRelease.test.js'],inputs:[...adminFiles,...SOURCE_INPUTS.filter(f=>f.startsWith('src/') && f.endsWith('.js')),...pluginInputs.filter(f=>f.startsWith('src/'))]},
  {key:'publisher-console',tests:['test/releaseConsole.test.js','test/releaseJobStore.test.js'],inputs:CONSOLE_INPUTS},
- {key:'publisher-outcome',tests:['test/releaseOutcomeStatus.test.js'],inputs:['src/releaseOutcomeStatus.js','public/release-status.js','scripts/read-game-runtime-status.py','test/releaseOutcomeStatus.test.js']},
+ {key:'publisher-diagnostics',tests:['test/releaseDiagnostics.test.js'],inputs:['src/releaseDiagnostics.js','test/releaseDiagnostics.test.js']},
+ {key:'publisher-outcome',tests:['test/releaseOutcomeStatus.test.js'],inputs:['src/releaseDiagnostics.js','src/releaseOutcomeStatus.js','public/release-status.js','scripts/read-game-runtime-status.py','test/releaseOutcomeStatus.test.js']},
  {key:'publisher-recovery',tests:['test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/gameSupplementalVerification.test.js','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js'],inputs:RECOVERY_INPUTS},
  {key:'publisher-version',tests:['test/publisherVersionScope.test.js'],inputs:['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js']},
  {key:'publisher-plugin',tests:['test/releaseWorktree.test.js'],inputs:pluginInputs},
@@ -153,6 +154,8 @@ function planChanges(repository,changedPaths){
   else if(file==='server.js')keys=['publisher-plan','publisher-console'];
   else if(['src/releaseJobStore.js','test/releaseJobStore.test.js'].includes(file))keys=['publisher-console'];
   else if(file==='test/fullGateScope.test.js')keys=['publisher-source'];
+  else if(file==='test/releaseDiagnostics.test.js')keys=['publisher-diagnostics'];
+  else if(file==='src/releaseDiagnostics.js')keys=['publisher-console','publisher-diagnostics','publisher-outcome','publisher-plan'];
   else if(['src/releaseOutcomeStatus.js','public/release-status.js'].includes(file))keys=['publisher-console','publisher-outcome'];
   else if(['scripts/read-game-runtime-status.py','test/releaseOutcomeStatus.test.js'].includes(file))keys=['publisher-outcome'];
   else if(['public/app.js','public/index.html','public/styles.css','src/releaseConsoleView.js','test/releaseConsole.test.js'].includes(file))keys=['publisher-console'];

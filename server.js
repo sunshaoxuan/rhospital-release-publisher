@@ -66,7 +66,7 @@ const previewStore=createPreviewStore();
 let consoleViewRevision=0;
 const jobControllers = new Map();
 const pendingDiagnoses = new Set();
-const {buildReleaseDiagnostics, loadProtectedDiagnosticConfig} = require('./src/releaseDiagnostics');
+const {buildReleaseDiagnostics, displayDiagnostics, loadProtectedDiagnosticConfig} = require('./src/releaseDiagnostics');
 if (!Object.keys(process.env).some(key => key.startsWith('RELEASE_PUBLISHER_JEV_'))) {
   Object.assign(process.env, loadProtectedDiagnosticConfig(__dirname));
 }
@@ -172,10 +172,12 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (pathname === '/api/history' && req.method === 'GET') {
-      return sendJson(res, 200, readReleaseHistoryPage(projectRoot, {
+      const history = readReleaseHistoryPage(projectRoot, {
         page: requestUrl.searchParams.get('page') || 1,
         limit: requestUrl.searchParams.get('limit') || 10
-      }));
+      });
+      return sendJson(res, 200, {...history, items:history.items.map(item =>
+        ({...item, diagnostics:displayDiagnostics(item)}))});
     }
     if (pathname === '/api/release-status' && req.method === 'GET') {
       const result=await readOutcomeStatus(readReleaseHistory(projectRoot,100),publisherActivity(jobs.values(),jobControllers.size+Number(Boolean(recoveryProgress))));

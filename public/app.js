@@ -28,6 +28,7 @@
 
   async function loadReleaseStatus() {
     const requestId=++outcomeRequestId;
+    document.getElementById('latest-failure')?.remove();
     if(releaseTarget.value!=='game') {
       outcomeData=null;
       if (releaseTarget.value==='admin') {
@@ -50,6 +51,14 @@
         setStatus('独立补验已恢复，等待新计划','success');
       }
       outcomeData=data;window.ReleaseStatusView.render(outcomePanel,data);linkSupplementalHistory();
+      const latest=data.latestHistory, failure=latest?.firstFailure;
+      if (!displayedJobId && !data.activity?.busy && failure?.hint && data.recovery?.state!=='RECOVERED') {
+        document.getElementById('view-overview').insertAdjacentHTML('afterbegin',
+          `<section class="release-diagnostic" id="latest-failure" aria-label="最近游戏执行失败">
+            <h3>最近游戏执行 · ${escapeHtml(latest.appTag)} · ${escapeHtml(latest.status)}</h3>
+            ${failureMarkup(failure, failure.hint)}
+          </section>`);
+      }
     } catch {
       if(requestId!==outcomeRequestId)return;
       outcomeData=null;outcomePanel.textContent='状态读取失败；当前部署健康和补验收关联未确认。请刷新后复核。';linkSupplementalHistory();
@@ -889,24 +898,34 @@
     logs.scrollTop = logs.scrollHeight;
   }
 
+  function failureMarkup(failure, hint) {
+    return `<p><strong>${escapeHtml(hint.text)}</strong></p>
+      <p>失败步骤：${escapeHtml(failure.title || failure.stepKey)}</p>
+      <p><strong>下一步：</strong>${escapeHtml(hint.action)}</p>`;
+  }
+
   function diagnosticMarkup(diagnostic) {
     if (!diagnostic) return '';
     const semantic = diagnostic.semantic || {};
     const observations = diagnostic.observations || [];
     return `<section class="release-diagnostic">
       <h3>${escapeHtml(diagnostic.title)}</h3>
-      <p>${escapeHtml(diagnostic.summary)}</p>
-      <p><strong>回滚依据：</strong>${escapeHtml(diagnostic.rollback.text)}</p>
-      ${diagnostic.firstFailure ? `<p><strong>首次失败：</strong>${escapeHtml(diagnostic.firstFailure.title)}</p>` : ''}
-      <p><strong>下一步：</strong>${escapeHtml(diagnostic.nextAction)}</p>
+      ${diagnostic.firstFailure && diagnostic.failureHint
+        ? failureMarkup(diagnostic.firstFailure, diagnostic.failureHint)
+        : `<p>${escapeHtml(diagnostic.summary)}</p>
+          ${diagnostic.firstFailure ? `<p><strong>首次失败：</strong>${escapeHtml(diagnostic.firstFailure.title)}</p>` : ''}
+          <p><strong>下一步：</strong>${escapeHtml(diagnostic.nextAction)}</p>`}
+      ${diagnostic.rollback?.text ? `<p><strong>回滚依据：</strong>${escapeHtml(diagnostic.rollback.text)}</p>` : ''}
+      ${diagnostic.recoveryAction && diagnostic.recoveryAction!==diagnostic.nextAction
+        ? `<p><strong>恢复提示：</strong>${escapeHtml(diagnostic.recoveryAction)}</p>` : ''}
       ${diagnostic.scope === 'retained_history' ? '<p class="diagnostic-note">本次依据历史保留片段复核，早期日志可能已截断。</p>' : ''}
       ${diagnostic.hasWarnings && !observations.length ? '<p>汇总日志中存在警告，请展开执行日志查看。</p>' : ''}
       ${observations.length ? `<details><summary>查看 ${observations.length} 项步骤证据</summary><ul>${observations.map(item =>
         `<li>${escapeHtml(item.id)} · ${escapeHtml(item.title)} · ${escapeHtml(statusLabel(item.status))}${item.warning ? ' · 有警告' : ''}${item.errorText ? ' · 有异常文本' : ''}</li>`).join('')}</ul></details>` : ''}
-      <div class="semantic-diagnostic"><strong>语义辅助判断</strong>
-        ${semantic.status === 'AVAILABLE' ? `<p>${escapeHtml(semantic.category)}</p><p class="diagnostic-scores">${semantic.scores.map(item => `${escapeHtml(item.label)} ${(item.score * 100).toFixed(1)}%`).join(' · ')}</p>` : ''}
+      <details class="semantic-diagnostic"><summary>语义辅助判断（仅供参考）</summary>
+        ${semantic.status === 'AVAILABLE' && Array.isArray(semantic.scores) ? `<p>${escapeHtml(semantic.category)}</p><p class="diagnostic-scores">${semantic.scores.map(item => `${escapeHtml(item.label)} ${(item.score * 100).toFixed(1)}%`).join(' · ')}</p>` : ''}
         <p class="diagnostic-note">${escapeHtml(semantic.reason || '辅助诊断状态待确认。')}</p>
-      </div>
+      </details>
       ${diagnostic.persistenceWarning ? `<p>${escapeHtml(diagnostic.persistenceWarning)}</p>` : ''}
     </section>`;
   }
@@ -983,7 +1002,7 @@
           card.appendChild(row);
         }
       }
-      card.insertAdjacentHTML('beforeend', diagnosticMarkup(item.diagnostics));
+      card.querySelector('.history-top').insertAdjacentHTML('afterend', diagnosticMarkup(item.diagnostics));
       const diagnoseButton = document.createElement('button');
       diagnoseButton.type = 'button';
       diagnoseButton.className = 'secondary slim';
@@ -1587,6 +1606,7 @@
   }
 
   function renderJob(job) {
+    document.getElementById('latest-failure')?.remove();
     if(displayedJobId!==job.id){invalidateDetail();selectedDetail=null;jobRevision=0;detailRevision=0;}
     displayedJobId=job.id;jobRevision=job.viewRevision||jobRevision;
     showExecutionFeedback('任务 ' + job.id + ' · ' + (job.currentStepTitle || job.diagnostics?.title || job.status), job.status === 'ERROR');

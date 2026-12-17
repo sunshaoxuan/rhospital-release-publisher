@@ -1,3 +1,4 @@
+const {displayDiagnostics}=require('./releaseDiagnostics');
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
@@ -77,9 +78,13 @@ function historyView(record){
   if(!record)return null;
   const failed=(record.stepSummary||[]).find(step=>['failed','interrupted','cancelled'].includes(step.status));
   const first=failed||record.diagnostics?.firstFailure;
-  const unmapped=(failed?.logs||[]).map(line=>String(line).match(/\bUNMAPPED_PLUGIN_CHANGE: ([A-Za-z0-9_./-]+)/)).find(Boolean);
+  const diagnostic=displayDiagnostics(record);
+  const hint=diagnostic?.firstFailure?.stepKey===first?.key ? diagnostic?.failureHint : null;
+  const unmapped=hint?.code==='UNMAPPED_PLUGIN_CHANGE' && (failed?.logs||[]).map(line=>
+    String(line).match(/^(?:ERROR: )?PLUGIN_CANDIDATE_BLOCKED: UNMAPPED_PLUGIN_CHANGE: ([A-Za-z0-9_./-]+)$/m)).find(Boolean);
   return {id:record.id,status:record.status,appTag:record.appTag,releaseCommit:record.releaseCommit,createdAt:record.createdAt,
     firstFailure:first?{stepKey:first.key||first.stepKey,title:first.title,status:first.status,
+      ...(hint?{hint}:{}),
       ...(unmapped?{errorCode:'UNMAPPED_PLUGIN_CHANGE',path:unmapped[1]}:{})}:null};
 }
 function sampleRuntime(root,env) {
