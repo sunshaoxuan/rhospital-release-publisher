@@ -130,3 +130,14 @@ test('diagnostic display selects direct consumers once without importing unrelat
  assert.deepEqual(diagnostic.inputs,[source,leaf]);
  assert(!keys(['public/app.js','scripts/read-game-runtime-status.py']).includes('publisher-diagnostics'));
 });
+
+test('image archive verifier follows policy consumers and fixtures only select plan',()=>{
+ const verifier='src/GameImageArchive.java',example='docs/design/game-image-paths.example.json',fixture='test/helpers/gameImageFixture.py';
+ assert.deepEqual(keys([verifier]),['publisher-console','publisher-recovery','publisher-plan','publisher-source']);
+ assert.deepEqual(keys([example,fixture,example]),['publisher-plan']);
+ const checks=planChanges('publisher',[verifier,fixture,example]).checks;
+ for(const check of checks){
+  assert.equal(check.inputs.filter(f=>f===verifier).length,1);
+  for(const file of [example,fixture])assert.equal(check.inputs.includes(file),check.key==='publisher-plan');
+ }
+});

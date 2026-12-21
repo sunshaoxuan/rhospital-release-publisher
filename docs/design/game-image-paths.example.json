@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "top": [
+    "BOOT-INF/classes/x/ForumSsoController.class",
+    "BOOT-INF/classes/x/ForumSsoDatabaseUpgradeService.class"
+  ],
+  "nested": [
+    {
+      "jar": "BOOT-INF/lib/hospital-core-*.jar",
+      "entries": [
+        "x/CatalogDatabaseUpgradeService.class",
+        "x/ForumProvisioningService.class"
+      ]
+    }
+  ],
+  "absent": [
+    "x/Admin.class",
+    "templates/admin.html"
+  ],
+  "classSource": "BOOT-INF/lib/hospital-core-*.jar"
+}

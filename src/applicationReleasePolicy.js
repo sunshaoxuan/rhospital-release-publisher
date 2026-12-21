@@ -10,14 +10,55 @@ function reject(code){throw new Error('APPLICATION_POLICY_'+code);}
 function safeFile(file){if(typeof file!=='string'||!file||file.length>512||/[\\:\x00-\x20]/.test(file)||path.posix.isAbsolute(file)||file.split('/').some(p=>!p||p==='.'||p==='..'))reject('UNSAFE_PATH');return file;}
 function list(value,min=0){if(!Array.isArray(value)||value.length<min||value.length>128||new Set(value.map(v=>JSON.stringify(v))).size!==value.length)reject('INVALID_LIST');return value;}
 function shape(value,fields){if(!value||Array.isArray(value)||Object.keys(value).sort().join('|')!==[...fields].sort().join('|'))reject('INVALID_FIELDS');}
+const classesRoot='BOOT-INF/classes/';
+function validateImagePaths({imagePaths:layout,className}){
+ if(Array.isArray(layout)){
+  for(const name of list(layout,1)){
+   if(/[*?\[\]]/.test(safeFile(name)))reject('INVALID_IMAGE_ENTRY '+name);
+  }
+  return;
+ }
+ shape(layout,['version','top','nested','absent','classSource']);
+ if(layout.version!==1)reject('IMAGE_LAYOUT_VERSION');
+ const owners=new Map(),jars=new Set();
+ function claim(entry,owner){
+  safeFile(entry);
+  if(!/^[A-Za-z0-9_.$+@/-]+$/.test(entry)||entry.startsWith('BOOT-INF/'))reject('INVALID_IMAGE_ENTRY '+entry);
+  if(owners.has(entry)||(entry==='application-prod.properties'&&owner!=='top'))
+   reject('IMAGE_ENTRY_CONFLICT '+entry);
+  owners.set(entry,owner);
+ }
+ for(const name of list(layout.top)){
+  if(!safeFile(name).startsWith(classesRoot))reject('INVALID_IMAGE_TOP '+name);
+  claim(name.slice(classesRoot.length),'top');
+ }
+ for(const item of list(layout.nested)){
+  shape(item,['jar','entries']);
+  const jar=safeFile(item.jar);
+  if(!/^BOOT-INF\/lib\/[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:-\*)?\.jar$/.test(jar))reject('INVALID_IMAGE_JAR '+jar);
+  if(jars.has(jar))reject('DUPLICATE_IMAGE_JAR '+jar);
+  jars.add(jar);
+  for(const entry of list(item.entries,1))claim(entry,jar);
+ }
+ for(const jar of jars){
+  if(!jar.endsWith('-*.jar'))continue;
+  const prefix=jar.slice(0,-5);
+  for(const name of jars)if(name.startsWith(prefix)&&/^\d+(?:\.\d+)*(?:-SNAPSHOT)?\.jar$/.test(name.slice(prefix.length)))
+   reject('AMBIGUOUS_IMAGE_JAR '+jar+' '+name);
+ }
+ for(const name of list(layout.absent))claim(name,'absent');
+ const entry=className.replaceAll('.','/')+'.class';
+ if((layout.classSource!=='top'&&!jars.has(layout.classSource))||owners.get(entry)!==layout.classSource)
+  reject('IMAGE_CLASS_SOURCE '+entry);
+}
 function validateApplicationPolicy(data){
  shape(data,['apiVersion','target','sources','catalog','databaseAudit','migrationRules','formats','scheduler','beforeRollbackSql','runtimeChecks','legacyRuntimeChecks','nodeChecks','browser','shellChecks','inputs']);
  if(data.apiVersion!=='application-release-policy/v1'||data.target!=='game')reject('VERSION_OR_TARGET');
  shape(data.sources,['catalog','properties','productionProperties','token','main']);Object.values(data.sources).forEach(safeFile);
  shape(data.catalog,['marker','className','imagePaths','requiredColumns','requiredIndexes']);
- if(!identifier.test(data.catalog.marker)||!/^[A-Za-z_$][A-Za-z0-9_.$]*$/.test(data.catalog.className))reject('INVALID_CLASS');
- list(data.catalog.imagePaths,1).forEach(safeFile);
- for(const field of ['requiredColumns','requiredIndexes'])for(const name of list(data.catalog[field]))if(!identifier.test(name))reject('INVALID_IDENTIFIER');
+ if(typeof data.catalog.marker!=='string'||!identifier.test(data.catalog.marker)||typeof data.catalog.className!=='string'||!/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(data.catalog.className))reject('INVALID_CLASS');
+ validateImagePaths(data.catalog);
+ for(const field of ['requiredColumns','requiredIndexes'])for(const name of list(data.catalog[field]))if(typeof name!=='string'||!identifier.test(name))reject('INVALID_IDENTIFIER');
  shape(data.databaseAudit,['source','className']);safeFile(data.databaseAudit.source);if(!identifier.test(data.databaseAudit.className))reject('INVALID_CLASS');
  const rules=data.migrationRules;shape(rules,['designRetirement','inventoryBackup','readonlyQueries','preconditions','finalizations','admissions','controlledDeletes']);
  safeFile(rules.designRetirement);shape(rules.inventoryBackup,['migration','table']);safeFile(rules.inventoryBackup.migration);if(!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(rules.inventoryBackup.table))reject('INVALID_IDENTIFIER');

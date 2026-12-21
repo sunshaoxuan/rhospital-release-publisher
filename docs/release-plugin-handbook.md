@@ -241,3 +241,9 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 | admin-rollback | 回传部署的 deploymentId 作为请求约束，removeNew 为 true 时只撤销匹配的新服务并返回 service、imageId、deploymentId、absent 为 true。后续仅恢复 previous，按健康响应复核 |
 
 写入前重新核对。只有已确认部署后健康失败才执行声明的后台恢复。写入结果未知、取消、恢复失败应人工核对，禁止自动重试。安装级任务锁和已有回执检查不能替代跨实例数据库锁。待联调包括真实 Maven 与镜像构建、受保护的环境驱动、服务和健康端口、共享迁移唯一执行者与锁、首次正式批准、后台资源及访问控制。游戏独立模式需为 hospital_catalog_changed 预留支持 LISTEN 的 PostgreSQL 会话及连接池容量，通知不带道具或个人数据，保留目录版本轮询。此工作不配置路由或更新线上发布器。
+
+## 独立游戏镜像验收
+
+先核实实际执行的发布器支持[嵌套归档契约](design/application-release-policy-v1.md#镜像归档与兼容矩阵)，旧发布器会拒绝对象。更新发布器时一并交付 src/GameImageArchive.java，运行镜像保留可启动源文件的 JDK 和 javap。应用方按[JSON 示例](design/game-image-paths.example.json)对照候选应用 JAR 填写顶层、共享库和排除项。声明保持与实际装配一致，禁止为绕过检查改用其他布局。
+
+在已获授权的生产前验证中核对 validate-game-image 的目录版本、迁移包和原成功标记，确认 before-production 停在计划中的首个生产动作之前。提示 missing entry 时按报错的外层或具体库核对路径。库匹配数异常时检查版本命名和重复依赖。出现 forbidden entry 或 conflicting source 时检查后台残留和重复打包。版本、字段或索引错误时核对声明来源的真实编译产物。不得仅凭源码或归档列表放行，也不自动重试、改装配参数或切换版本。

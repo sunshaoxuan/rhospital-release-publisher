@@ -1,0 +1,10 @@
+{
+  "fixture": "admin-other",
+  "network": "none",
+  "image": "sha256:857a1743aa8e40f5b32f50cb3d3d77c5b4a57a705bb0355bdbd143ce4101dae5",
+  "jar": "1a73749b25249588037f6376906fd31492f6d5dc6b218eb12b338349a3cafad8",
+  "payload": "21123f761299fca56cecb6a14bb13b71e6b9f395c24c179802967a17c78a1481",
+  "status": 1,
+  "stdout": "./001.sql: OK\n",
+  "stderr": "ERROR: app.jar: BOOT-INF/lib/other.jar: forbidden entry x/Admin.class\n"
+}

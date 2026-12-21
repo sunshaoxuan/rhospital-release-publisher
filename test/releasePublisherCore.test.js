@@ -4049,6 +4049,11 @@ test('master executor pins origin, checks history and stops on write failure', a
   delete policy.results.markers['validate-game-startup-contract'];
   const file = path.join(root,'release/publisher/game-execution.json');
   fs.writeFileSync(file,JSON.stringify(policy));
+  const profileFile = path.join(root,'release/publisher/game-policy.json');
+  const profile = JSON.parse(fs.readFileSync(profileFile));
+  profile.catalog.imagePaths = require('../docs/design/game-image-paths.example.json');
+  profile.catalog.className = 'x.CatalogDatabaseUpgradeService';
+  fs.writeFileSync(profileFile,JSON.stringify(profile));
   const runtime = 'src/main/resources/release-impact-demo.txt';
   fs.writeFileSync(path.join(root,runtime),'new');
   writeReleaseImpact(root,{assessmentId:'20261214-executor',coveredRuntimePaths:[runtime],checklistDecision:'existing-checks-sufficient'});
@@ -4089,6 +4094,10 @@ test('master executor pins origin, checks history and stops on write failure', a
   };
   const prefix = await executePlanCore(root,{...request,boundary:'before-production'},env,{runCommand});
   assert.equal(prefix.status,'BEFORE_PRODUCTION_PASS',prefix.logs.slice(-2).join('\n'));
+  assert.match(decodedRemoteScript(plan.steps.find(s=>s.key==='validate-game-image').command),/hospital-core-\*\.jar/);
+  assert(prefix.completedStepKeys.includes('validate-game-image'));
+  assert.equal(prefix.stoppedBefore,plan.steps.find(s=>s.productionAction).key);
+  assert.equal(prefix.productionActions,0);
   assert.equal(attempts,0);
   const result = await executePlanCore(root,request,env,{runCommand});
   assert.equal(result.status,'RECOVERY_REQUIRED');
@@ -4101,4 +4110,73 @@ test('master executor pins origin, checks history and stops on write failure', a
   assert.throws(() => createPlanCore(root,request,env), /恢复/);
   commit();
   assert.throws(() => createPlanCore(root,request,env), /远端 master 不一致/);
+});
+
+test('generated image validator reads real flat and nested JAR bytes with isolated javap',()=>{
+  const example = require('../docs/design/game-image-paths.example.json');
+  function imageScript(layout) {
+    const project = tempProject(sampleXml);
+    const file = path.join(project,'release/publisher/game-policy.json');
+    const profile = JSON.parse(fs.readFileSync(file));
+    Object.assign(profile.catalog,{className:'x.CatalogDatabaseUpgradeService',imagePaths:layout,
+      requiredColumns:['item_key'],requiredIndexes:['idx_item']});
+    fs.writeFileSync(file,JSON.stringify(profile));
+    const plan = createPlan(project,{appTag:'20261221',dryRun:true,includeStackDeploy:true});
+    return decodedRemoteScript(plan.steps.find(step=>step.key==='validate-game-image').command);
+  }
+  const flat = imageScript([...example.top,...example.nested[0].entries.concat(example.absent).map(p=>'BOOT-INF/classes/'+p)]);
+  const nested = imageScript(example);
+  const top = structuredClone(example);
+  top.top.push('BOOT-INF/classes/'+top.nested[0].entries.shift());
+  top.classSource='top';
+  top.nested[0].jar='BOOT-INF/lib/hospital-core-0.0.1-SNAPSHOT.jar';
+  const root=temporaryDirectory('release-publisher-isolated-image-');
+  const tmp=path.join(root,'tmp');
+  fs.mkdirSync(tmp);
+  function fixture(name){
+    const build=spawnSync(process.platform==='win32'?'python':'python3',
+      ['-I',path.resolve(__dirname,'helpers/gameImageFixture.py'),name],{cwd:root,encoding:'utf8'});
+    assert.equal(build.status,0,String(build.error||build.stderr));
+  }
+  fixture('prepare');
+  function run(name,script,expected){
+    fixture(name);
+    // Map only the container root. Execute the actual generated shell with real JDK tools.
+    const result=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'sh',['-s'],{
+      cwd:root,encoding:'utf8',timeout:30000,env:{...process.env,IMAGE_TAG:'20261221'},
+      input:'image_root="$PWD/app"\nexport TMPDIR="$PWD/tmp"\n'+script.replaceAll('/app/','"$image_root"/')
+    });
+    const output=result.stdout+result.stderr;
+    const message=name+' '+String(result.error||output);
+    assert.deepEqual(fs.readdirSync(tmp),[],message);
+    if(expected){
+      assert.ok(result.status>0,message);
+      assert.match(output,expected,message);
+      assert.doesNotMatch(output,/game_image_tradepool_validation=PASS/);
+    }else{
+      assert.equal(result.status,0,message);
+      assert.match(output,/game_image_catalog_version=20\s+game_image_migration_bundle=PASS count=1\s+game_image_tradepool_validation=PASS/);
+    }
+  }
+  run('flat',flat);
+  run('nested',nested);
+  run('top',imageScript(top));
+  for(const [name,error] of Object.entries({
+    'admin-top':/forbidden entry BOOT-INF\/classes\/x\/Admin.class/,
+    'template-top':/forbidden entry BOOT-INF\/classes\/templates\/admin.html/,
+    'admin-other':/other.jar: forbidden entry x\/Admin.class/,
+    'template-core':/hospital-core-.*jar: forbidden entry templates\/admin.html/,
+    versioned:/other.jar: forbidden entry META-INF\/versions/,
+    sso:/missing entry BOOT-INF\/classes\/x\/ForumSsoController.class/,
+    provision:/hospital-core-.*jar: missing entry x\/ForumProvisioningService.class/,
+    missing:/hospital-core-.*found 0/,multiple:/hospital-core-.*found 2/,
+    broken:/ERROR: app.jar: BOOT-INF\/lib\/hospital-core-/, 'other-broken':/other.jar:/,
+    'outer-broken':/ERROR: app.jar:/,crc:/other.jar:.*CRC/i,
+    duplicate:/duplicate entry x\/Catalog/,'duplicate-top':/duplicate entry BOOT-INF\/classes\/x\/ForumSso/,
+    unsafe:/other.jar: unsafe entry path/,shadow:/conflicting source for BOOT-INF\/classes\/x\/Catalog/,
+    identity:/class identity mismatch/,version:/Catalog version expected 20, actual 21/,
+    column:/missing column item_key/,index:/missing index idx_item/,config:/must load controlled runtime secrets/
+  })) run(name,nested,error);
+  fs.writeFileSync(path.join(root,'app/migrations/002.sql'),'select 2;');
+  run('nested',nested,/manifest does not exactly cover/);
 });

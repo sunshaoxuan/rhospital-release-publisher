@@ -564,10 +564,10 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
     })] : []),
     releaseStep({
       key: 'validate-game-image',
-      title: '验证游戏镜像版本、迁移包与交易池能力',
-      summary: `确认运行镜像内的 TAG、迁移清单、SSO、Catalog v${catalogSchemaVersion} 和管理员交易池代码完整`,
+      title: '验证游戏镜像版本、迁移包与应用声明',
+      summary: `核对镜像 TAG、迁移清单、SSO 和应用声明的归档内容及 Catalog v${catalogSchemaVersion}`,
       command: gameImageValidationCommand(dockerTarget, imageTag, appTag, catalogSchemaVersion),
-      validation: `镜像内 IMAGE_TAG=${appTag}，/app/migrations 清单必须完整，Catalog 版本必须等于目标提交的 v${catalogSchemaVersion}，并包含 SSO 和管理员交易池代码`,
+      validation: `镜像内 IMAGE_TAG=${appTag}，/app/migrations 清单必须完整，Catalog 版本必须等于目标提交的 v${catalogSchemaVersion}，并符合应用声明的 SSO、类及资源归属`,
       actionType: 'build',
       executable: true
     })
@@ -3865,6 +3865,19 @@ function gameComposeSsoContractCommands(stackName = DEFAULT_STACK_NAME, containe
 }
 
 function gameImageValidationCommand(dockerTarget, imageTag, appTag, expectedCatalogVersion) {
+  const catalog = applicationPolicy().catalog;
+  const paths = catalog.imagePaths;
+  const flat = Array.isArray(paths);
+  const layout = [
+    flat ? 'flat' : 'v1',
+    catalog.className.replaceAll('.', '/') + '.class',
+    ...(flat ? paths : paths.top).map(name => 'top\t' + name),
+    ...(flat ? [] : paths.nested.flatMap(group => group.entries.map(name => group.jar + '\t' + name))),
+    ...(flat ? [] : paths.absent.map(name => 'absent\t' + name))
+  ];
+  const verifier = fs.readFileSync(path.join(__dirname, 'GameImageArchive.java'), 'utf8').replace(/\r\n/g, '\n');
+  const fieldChecks = (names, kind) => names.map(name =>
+    `grep -Fwq -- ${shellToken(name)} "$catalog_bytecode" || { echo "ERROR: $catalog_location missing ${kind} ${name}"; exit 1; }`);
   const script = [
     'set -eu',
     `expected_catalog_version=${shellToken(expectedCatalogVersion)}`,
@@ -3880,21 +3893,27 @@ function gameImageValidationCommand(dockerTarget, imageTag, appTag, expectedCata
     'cmp -s /app/migrations/SHA256SUMS "$actual_migration_manifest" || { echo "ERROR: image migration manifest does not exactly cover all SQL files"; exit 1; }',
     'rm -f "$actual_migration_manifest"',
     'trap - EXIT',
-    ...applicationPolicy().catalog.imagePaths.map(imagePath => `jar tf /app/app.jar | grep -qx ${shellToken(imagePath)}`),
     'work_dir=$(mktemp -d)',
     'trap \'rm -rf "$work_dir"\' EXIT',
     'cd "$work_dir"',
-    'jar xf /app/app.jar BOOT-INF/classes/application-prod.properties',
+    "cat > layout.tsv <<'END_IMAGE_LAYOUT'",
+    ...layout,
+    'END_IMAGE_LAYOUT',
+    "cat > GameImageArchive.java <<'END_ARCHIVE_VERIFIER'",
+    verifier,
+    'END_ARCHIVE_VERIFIER',
+    'java -Djava.io.tmpdir="$work_dir" -cp . GameImageArchive.java /app/app.jar',
     ...gameProductionImageConfigCommands(),
-    `jar xf /app/app.jar BOOT-INF/classes/${applicationPolicy().catalog.className.replaceAll('.', '/')}.class`,
-    `catalog_class=${shellToken(applicationPolicy().catalog.className)}`,
+    `catalog_class=${shellToken(catalog.className)}`,
+    'catalog_location=$(cat catalog.origin)',
     'catalog_bytecode="$work_dir/catalog-upgrade.javap"',
-    'javap -p -constants -c -classpath "$work_dir/BOOT-INF/classes" "$catalog_class" > "$catalog_bytecode"',
-    `actual_catalog_version=$(sed -n 's/.*${applicationPolicy().catalog.marker} = \\([0-9][0-9]*\\).*/\\1/p' "$catalog_bytecode" | head -n 1)`,
-    '[ -n "$actual_catalog_version" ] || { echo "ERROR: image Catalog MARKER_VERSION is missing"; exit 1; }',
-    '[ "$actual_catalog_version" = "$expected_catalog_version" ] || { echo "ERROR: image Catalog version expected $expected_catalog_version, actual $actual_catalog_version"; exit 1; }',
-    ...applicationPolicy().catalog.requiredColumns.map(column => `grep -q ${shellToken(column)} "$catalog_bytecode"`),
-    ...applicationPolicy().catalog.requiredIndexes.map(index => `grep -q ${shellToken(index)} "$catalog_bytecode"`),
+    'javap -p -constants -c ./catalog.class > "$catalog_bytecode" || { echo "ERROR: javap failed at $catalog_location"; exit 1; }',
+    `awk -v expected="$catalog_class" '/[{]$/{for(i=1;i<NF;i++) if($i=="class"){name=$(i+1); sub(/<.*/, "", name); found=(name==expected)} exit} END{exit !found}' "$catalog_bytecode" || { echo "ERROR: class identity mismatch at $catalog_location"; exit 1; }`,
+    `actual_catalog_version=$(sed -nE 's/^[[:space:]]*([a-z]+ )*static final (int|long) ${catalog.marker} = ([0-9]+)L?;$/\\3/p' "$catalog_bytecode")`,
+    `[ -n "$actual_catalog_version" ] || { echo "ERROR: $catalog_location missing ${catalog.marker}"; exit 1; }`,
+    '[ "$actual_catalog_version" = "$expected_catalog_version" ] || { echo "ERROR: $catalog_location Catalog version expected $expected_catalog_version, actual $actual_catalog_version"; exit 1; }',
+    ...fieldChecks(catalog.requiredColumns, 'column'),
+    ...fieldChecks(catalog.requiredIndexes, 'index'),
     'echo "game_image_catalog_version=$actual_catalog_version"',
     'echo "game_image_migration_bundle=PASS count=$migration_sql_count"',
     "echo 'game_image_tradepool_validation=PASS'"

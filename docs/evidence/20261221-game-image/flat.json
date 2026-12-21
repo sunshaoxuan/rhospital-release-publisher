@@ -1,0 +1,10 @@
+{
+  "fixture": "flat",
+  "network": "none",
+  "image": "sha256:1916f77f50ed1ec6e06cd81694cab4146dce69adbb108c6b38dff6ff59bdd225",
+  "jar": "24ce3837908d509a55597c8d8a6c165e962da71f1795791d296bea393fb2e05f",
+  "payload": "bdec705bd78515c3558ad30e38f18ede4c902305a71cfd294a3af31d66ffdcd4",
+  "status": 0,
+  "stdout": "./001.sql: OK\ngame_image_catalog_version=20\ngame_image_migration_bundle=PASS count=1\ngame_image_tradepool_validation=PASS\n",
+  "stderr": ""
+}
