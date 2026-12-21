@@ -222,3 +222,9 @@ stage 和隔离演练使用相同传输实现。SSH 逐端读取历史对象完�
 steps 顺序见模板，requiredChecks 精确包含这些步骤及入选 Source 单元，逐项说明理由。回滚是条件分支。无迁移时 database 为 none。有迁移时仅允许后续版本，脚本在 owned 范围且为本次变更，插件 migrations 按执行顺序列出，database 为 exclusive-ledger-forward-only，在 admin-preflight 后插入 admin-migrate 并登记影响评估。共享库脚本仅交给一个目标，另一目标不得再声明执行，环境须确认唯一执行者和共享账本。禁止恢复共享库快照。未落实跨目标互斥前不得授权迁移。
 
 后台在 Source 成功后按 build.maven 数组执行，末尾追加 -DskipTests，制品、Dockerfile 和根上下文按模板锁定。后台管理模板、编辑器和 /admin-assets/ 随镜像交付。公共物品图及 /img/store-item-icons/ 是共享读取路径。过渡期 combined 仍消费的旧后台资源必须保留游戏影响。共享输入按两个生产基线分别评估，禁止连发。游戏继续用根 Dockerfile，协同验收前维持 combined，后续显式 GAME_ASSEMBLY=game 时两阶段必须一致，产物 applications/hospital-game/target/hospital-game.jar。后台不传该参数。
+
+## 游戏镜像类与资源归属
+
+游戏提交在 release/publisher/game-policy.json 的 catalog.imagePaths 声明实际装配。旧数组使用平铺路径。新布局必须使用[闭合对象示例](game-image-paths.example.json)，按[应用发布策略和兼容矩阵](application-release-policy-v1.md#镜像归档与兼容矩阵)声明 top、nested、absent 和 classSource。保留 application-release-policy/v1 和原 validate-game-image 步骤。
+
+独立游戏装配由游戏方确认实际产物。将 ForumSsoController 和 ForumSsoDatabaseUpgradeService 列在 top，将 CatalogDatabaseUpgradeService 和 ForumProvisioningService 按实际相对路径列在共享库 entries。classSource 与 Catalog 所在的 jar 选择器一致。独立装配的后台控制器和模板逐项列在 absent，不能沿用平铺策略中与之冲突的必需项。发布器按候选读取，不根据仓库结构或装配名称推断归属。

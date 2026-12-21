@@ -98,7 +98,7 @@ SOURCE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 PUBLISHER_GATE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 const reviewFiles=['src/standaloneReview.js','src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs'];
 for(const inputs of [CONSOLE_INPUTS,SOURCE_INPUTS,PUBLISHER_GATE_INPUTS]){
- for(const file of ['src/adminRelease.js',...reviewFiles,'src/publisherOperationLock.js','src/publisherVersion.js'])if(!inputs.includes(file))inputs.push(file);
+ for(const file of ['src/adminRelease.js','src/GameImageArchive.java',...reviewFiles,'src/publisherOperationLock.js','src/publisherVersion.js'])if(!inputs.includes(file))inputs.push(file);
 }
 const RECOVERY_INPUTS=[...new Set([...SOURCE_INPUTS.filter(file=>!['test/fullGateScope.test.js','scripts/validate-plugin-candidate.mjs'].includes(file)),
  'scripts/game-service-recovery.mjs','scripts/game-service-recovery.py','test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/fixtures/codegraph/guild-classes.json','src/gameSupplementalVerification.js','scripts/verify-game-supplemental.cjs','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js','test/fixtures/recovery.json','docs/design/game-execution.example.json'])];
@@ -114,7 +114,7 @@ const groups=[
  {key:'publisher-recovery',tests:['test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/gameSupplementalVerification.test.js','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js'],inputs:RECOVERY_INPUTS},
  {key:'publisher-version',tests:['test/publisherVersionScope.test.js'],inputs:['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js']},
  {key:'publisher-plugin',tests:['test/releaseWorktree.test.js'],inputs:pluginInputs},
- {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','docs/design/game-execution.example.json']},
+ {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','docs/design/game-execution.example.json','docs/design/game-image-paths.example.json','test/helpers/gameImageFixture.py']},
  {key:'publisher-source',tests:['test/fullGateScope.test.js'],inputs:SOURCE_INPUTS}
 ];
 function safePath(file){
@@ -130,7 +130,7 @@ function planChanges(repository,changedPaths){
  const paths=[...new Set(changedPaths.map(safePath))].sort(),selected=new Set(),docs=[],unmapped=[];
  for(const file of paths){
   if(file==='docs/design/release-plugin-publisher-retirement.json'){selected.add('publisher-policy');continue;}
-  if(file==='docs/design/game-execution.example.json'){selected.add('publisher-plan');continue;}
+  if(['docs/design/game-execution.example.json','docs/design/game-image-paths.example.json','test/helpers/gameImageFixture.py'].includes(file)){selected.add('publisher-plan');continue;}
   if(adminFiles.includes(file)){selected.add('publisher-admin');continue;}
   if(document(file)){docs.push(file);continue;}
   if(retirement.files.includes(file)){for(const key of retirement.checks)selected.add(key);continue;}
@@ -144,6 +144,7 @@ function planChanges(repository,changedPaths){
   else if(pluginInputs.includes(file))keys=['publisher-plugin','publisher-source'];
   else if(['test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/gameRecoverySafety.test.js','test/gameTechnologyFormatCutover.test.js','scripts/game-service-recovery.mjs','scripts/game-service-recovery.py'].includes(file))keys=['publisher-recovery'];
   else if(['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js'].includes(file))keys=['publisher-version'];
+  else if(file==='src/GameImageArchive.java')keys=['publisher-plan','publisher-source','publisher-console','publisher-recovery'];
   else if(['src/releasePublisherCore.js','src/gameExecution.js','src/releasePlanSources.js',...APPLICATION_POLICY_INPUTS].includes(file)||file==='src/codegraphPrerequisites.py')keys=['publisher-admin','publisher-plan','publisher-source','publisher-console','publisher-recovery'];
   else if(['scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js'].includes(file))keys=['publisher-plan'];
   else if(["scripts/verify-game-static-delivery.mjs","scripts/verify-relations-release.mjs","scripts/verify-emergency-guard-release.mjs","test/gameStaticDeliveryVerifier.test.js","test/relationsReleaseVerifier.test.js","test/emergencyGuardRelease.test.js"].includes(file)||file==='test/chromeTargetLifecycle.test.js')keys=['publisher-plan'];

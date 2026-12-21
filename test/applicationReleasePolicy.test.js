@@ -136,3 +136,29 @@ test('a new business check changes only application policy and preserves mandato
  assert.equal(run(200).status,0);assert.notEqual(run(500).status,0);
  const rejected=runtimeCheckCommands({...check,status:403});assert.equal(spawnSync(bash,['-c','set -eu\ncurl() { printf 403; }\n'+rejected.join('\n')]).status,0);
 });
+
+test('game image ownership is closed, unique and rooted in the declared class source',t=>{
+ const original=read(fixture(t));
+ const example=require('../docs/design/game-image-paths.example.json');
+ const policy=layout=>({...original,catalog:{...original.catalog,className:'x.CatalogDatabaseUpgradeService',imagePaths:layout}});
+ assert.equal(validateApplicationPolicy(original),original);
+ assert.equal(validateApplicationPolicy(policy(example)).catalog.imagePaths,example);
+ for(const edit of [
+  p=>p.version=2, p=>p.extra=true, p=>delete p.absent, p=>p.nested[0].extra=true,
+  p=>p.nested[0].entries=[], p=>p.top.push(p.top[0]), p=>p.top.push('x/Other.class'),
+  p=>p.top.push('BOOT-INF/classes/../Other.class'), p=>p.absent.push('/absolute'),
+  p=>p.absent.push('a\\b'), p=>p.absent.push('x/*'), p=>p.absent.push('x/../Catalog.class'),
+  p=>p.absent.push('application-prod.properties'), p=>p.absent.push('BOOT-INF/classes/x/Other.class'), p=>p.absent.push('x/ForumSsoController.class'),
+  p=>p.absent.push(p.nested[0].entries[0]), p=>p.nested[0].entries.push('x/ForumSsoController.class'),
+  p=>p.nested[0].entries.push('templates/admin.html'), p=>p.classSource='top',
+  p=>p.classSource='BOOT-INF/lib/other.jar', p=>p.nested[0].entries.shift(),
+  p=>p.nested.push({jar:p.classSource,entries:['x/Other.class']}),
+  p=>p.nested.push({jar:'BOOT-INF/lib/hospital-core-0.0.1-SNAPSHOT.jar',entries:['x/Other.class']}),
+  p=>p.nested.push({jar:'BOOT-INF/lib/other.jar',entries:['x/ForumProvisioningService.class']}),
+  ...['*.jar','core*.jar','core-*-extra.jar','core-**.jar','../core.jar','core-?.jar','a/b.jar','a[1].jar','a.jar;id']
+    .map(name=>p=>p.classSource=p.nested[0].jar='BOOT-INF/lib/'+name)
+ ]){
+  const value=structuredClone(example);edit(value);
+  assert.throws(()=>validateApplicationPolicy(policy(value)),/APPLICATION_POLICY_/,String(edit));
+ }
+});

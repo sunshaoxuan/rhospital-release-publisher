@@ -30,3 +30,28 @@ OCI 索引/清单、配置ID、平台、有序层和归档SHA256分别记录。�
 应用的 `scripts/validation/release/prepare-plugin.mjs` 使用已有 esbuild 和 Rollup 收集静态 import、相对 require、传递文件及已安装的可选依赖。动态文件访问仍须 extraInputs 显式声明。产出既有 run-leaf/check-result-v1 协议，检查策略Node闭包、就绪表达式、精确基线运行差异和迁移集合。
 
 普通业务使用现有 Node、HTTP、浏览器或迁移能力时，只改应用程序、声明、测试、评估和日志。新增通用执行能力或协议升级单独修改发布器并验证兼容候选。本次是一次性协议升级，须先交付发布器能力，再交付应用策略；本任务不执行游戏发布或生产探测。
+
+## 镜像归档与兼容矩阵
+
+策略协议仍为 `application-release-policy/v1`。仅扩展 `catalog.imagePaths`。旧数组列出外层应用 JAR 中必须精确存在的文件，Catalog 类仍从 BOOT-INF/classes 读取。新对象使用 [imagePaths 完整示例](game-image-paths.example.json)，示例对应 `catalog.className` 为 `x.CatalogDatabaseUpgradeService`。示例包名仅供演示，应用提交实际路径。
+
+| 执行器 | 平铺数组 | version 1 对象 |
+| --- | --- | --- |
+| 旧发布器 | 原平铺检查 | 计划阶段数组类型检查拒绝 |
+| 支持嵌套检查的发布器 | 保持平铺位置，精确匹配 | 按声明核对唯一归档、条目归属和排除项 |
+
+对象必须恰有以下五个字段。数组内元素不得重复，沿用每组至多 128 项和单路径至多 512 字符的限制。
+
+| 字段 | 约束 |
+| --- | --- |
+| version | 数字 1 |
+| top | 外层 JAR 中以 BOOT-INF/classes/ 开头的完整文件路径数组 |
+| nested | 数组。每项恰含 jar 和非空 entries，条目相对库根目录 |
+| absent | 相对路径数组。检查外层 BOOT-INF/classes、外层同名根条目和 BOOT-INF/lib 下所有库，含未在 nested 点名的库。多版本目录中的对应变体也不得存在 |
+| classSource | 字符串 top 或与一个 nested.jar 完全相同的选择器。className 将点换成斜线并加 .class，必须由该来源显式声明 |
+
+jar 是 BOOT-INF/lib 直接子文件的精确 .jar 路径，或以 `-*.jar` 结束的受限版本选择器。文件名以 ASCII 字母、数字或下划线开头，普通字符另允许点、加号和连字符。星号只匹配点分十进制数字段和可选的 -SNAPSHOT，例如 0.0.1-SNAPSHOT。带其他限定符须写精确文件名。禁止任意 glob、路径穿越、绝对路径和重复归属。条目按大小写精确比较，路径段只用 ASCII 字母、数字及下划线、点、连字符、美元符、加号或 @。entries 和 absent 不带 BOOT-INF/ 前缀。
+
+声明相交、必需与排除冲突、来源错配在计划阶段拒绝。实际选择器匹配零个或多个库、重名条目、同一声明项在多个来源出现、损坏或不安全归档均会阻断。所有布局均保留外层生产配置、镜像版本、迁移清单、Catalog 标记值、字段和索引检查。SSO 类和独立装配须排除的控制器、模板均由应用显式列出。配置文件 application-prod.properties 仍在外层 BOOT-INF/classes。
+
+检查使用镜像内支持源文件启动的 JDK（至少 11）、javap 和原 shell 工具。归档逐项校验，本地头和中央目录按名称、大小、压缩方法及 CRC 核对，临时目录只保留固定名称的配置、目标类、当前库及校验文件。javap 直接读取声明位置的类文件，不依赖应用类路径搜索。临时空间需容纳最大单个库及校验产物，检查失败不回退其他布局。
