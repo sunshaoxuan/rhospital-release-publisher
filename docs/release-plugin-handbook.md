@@ -267,3 +267,17 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 2. 仅使用 readOnlyPlan 请求完整 /api/plan。核对响应中 adminReadOnlyPreview 为 true、executionAllowed 和 siteVerified 为 false，核对完整提交、树、镜像、比较祖先、全部输入、拓扑声明和驱动摘要。只读摘要仅供比对，不能用于执行。任何正式操作须另行批准并按正式协议重新预览。
 3. 未显式指定 RELEASE_PUBLISHER_HISTORY_FILE 时，受管版本目录 .service/releases/提交前12位 下的 .release-history.json 必须直接指向本安装根同名普通文件。按 Git 公共目录、分离 HEAD 和工作树反向登记复核。首装检查同时阻断运行目录和安装根的占用。正式首装持久化只在安装根原子写历史，保留运行目录链接。显式指定的历史须是普通文件。
 4. 遇到未知旧记录，先只读核对历史文件 SHA256、原始字段名、类型、步数、动作顺序、计时、镜像和提交对应关系。8 步另核日志第 3、4、11、12 项的分支、短提交及 Git 输出和两条完整命令。将脱敏差异与对应生成器提交交给维护方，不补写目标或时间。遇到链接异常，仅核对链接本身、目标、Git 公共目录和工作树登记。证据不足继续阻断。
+
+### 受管 8787 的只读预览路径
+
+Windows 服务为用户进程单独创建环境。正式启动脚本 scripts/run-release-console.ps1 在端口 8787 且自身位于安装根下的 .service/releases/提交前12位 时，支持读取安装根的 .service/admin-preview-8787.json。脚本核对 Git 公共目录、分离 HEAD 与目录名。其他端口、其他布局或无绑定时保持原启动行为。此入口无需设置用户或系统变量。
+
+绑定文件为 UTF-8 单字段 JSON，最大 16 KiB。示例仅说明字段，不代表现场路径或授权。
+
+```json
+{"previewFile":"C:\\protected\\admin-preview.json"}
+```
+
+previewFile 为应用目录和版本目录之外、已存在的规范本地绝对路径，内容仍为独立 admin-preview/v1 只读材料。安装方须保护两个文件及父目录写权限，仅允许受信维护身份修改。脚本拒绝链接、额外或重复字段、无效路径、Windows 常见公共组写权限及已有预览或执行授权变量冲突。绑定存在但核验失败会停止本次启动，不能回退至正式执行。
+
+仅本次 PowerShell 进程及其子进程获得 RELEASE_PUBLISHER_ADMIN_PREVIEW。绑定在启动脚本进入循环前读取一次，不设置 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION，不改变只读请求、材料校验或执行门禁。此代码交付不创建现场绑定，不启动或更新服务。受管启用和 Windows 权限核对由 PM 另行处理。
