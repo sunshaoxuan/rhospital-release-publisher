@@ -3397,6 +3397,72 @@ test('default project root points to sibling hospital backend unless overridden'
 
 
 
+test('8787 runner binds only a protected read-only file in its own detached release', () => {
+  const root = fs.realpathSync(temporaryDirectory('release-publisher-binding-'));
+  const service = path.join(root,'.service');
+  const binding = path.join(service,'admin-preview-8787.json');
+  const previewFile = path.join(service,'preview material.json');
+  const runner = 'scripts/run-release-console.ps1';
+  const env = Object.fromEntries(['PATH','Path','SystemRoot','HOME','TEMP','TMP','USERPROFILE','LANG','PSModulePath']
+    .filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
+  Object.assign(env,{HOME:root,XDG_CONFIG_HOME:root,XDG_CACHE_HOME:root,XDG_DATA_HOME:root});
+  const git = (...args) => {
+    const r = spawnSync('git',args,{cwd:root,env,encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    return r.stdout.trim();
+  };
+  fs.mkdirSync(path.join(root,'scripts'));
+  fs.copyFileSync(path.join(__dirname,'..',runner),path.join(root,runner));
+  git('init','-q','-b','master');
+  git('add',runner);
+  git('-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','-qm','runner fixture');
+  const runtime = path.join(service,'releases',git('rev-parse','HEAD').slice(0,12));
+  git('worktree','add','-q','--detach',runtime,'HEAD');
+  fs.writeFileSync(previewFile,'{}',{mode:0o600});
+  const script = String.raw`
+    $ErrorActionPreference = 'Stop'
+    function node {
+      if ($env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION) { throw 'Unexpected authorization' }
+      if ([string]$env:RELEASE_PUBLISHER_ADMIN_PREVIEW -cne [string]$env:EXPECTED_FILE) { throw 'Wrong preview binding' }
+      throw 'CapturedChild'
+    }
+    try { & $env:RUNNER -RepositoryRoot $env:ROOT_PATH -Port $env:TEST_PORT -ProjectRoot $env:ROOT_PATH }
+    catch {
+      if ($_.Exception.Message -eq 'CapturedChild') { [Console]::WriteLine('CAPTURED'); exit 0 }
+      [Console]::Error.WriteLine($_.Exception.Message); exit 1
+    }`;
+  function run({dir=runtime,port=8787,expected='',conflict={},error}={}) {
+    const r=spawnSync('powershell',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',script],
+      {cwd:dir,encoding:'utf8',timeout:15000,env:{...env,RUNNER:path.join(dir,runner),ROOT_PATH:dir,
+        TEST_PORT:String(port),EXPECTED_FILE:expected,RHOSPITAL_RELEASE_AUTH_TOKEN_FILE:'fixture',...conflict}});
+    assert.equal(r.status,error?1:0,r.error?.message||r.stderr);
+    if(error)assert.match(r.stderr,error);
+    else assert.match(r.stdout,/CAPTURED/);
+  }
+  run();
+  const json = JSON.stringify({previewFile});
+  fs.writeFileSync(binding,json,{mode:0o600});
+  run({expected:previewFile});
+  run({port:8788});
+  run({dir:root});
+  for(const key of ['RELEASE_PUBLISHER_ADMIN_PREVIEW','RELEASE_PUBLISHER_ADMIN_AUTHORIZATION'])
+    run({conflict:{[key]:'fixture'},error:/Conflicting admin/});
+  for(const invalid of [JSON.stringify({previewFile,extra:true}),json.replace('{','{"previewFile":"other",'),
+    '{"previewFile":false}']){
+    fs.writeFileSync(binding,invalid);
+    run({error:/single previewFile/});
+  }
+  fs.writeFileSync(binding,JSON.stringify({previewFile:'../relative.json'}));
+  run({error:/canonical local/});
+  fs.writeFileSync(binding,JSON.stringify({previewFile:path.join(runtime,runner)}));
+  run({error:/must be external/});
+  fs.writeFileSync(binding,json);
+  git('-C',runtime,'checkout','-qb','fixture-branch');
+  run({error:/installed detached release/});
+  assert.equal(fs.readFileSync(binding,'utf8'),json);
+  assert.equal(fs.readFileSync(previewFile,'utf8'),'{}');
+});
+
 test('native Windows service runs the release console without an interactive window', () => {
   const runner = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'run-release-console.ps1'), 'utf8');
   const builder = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-windows-service.ps1'), 'utf8');
