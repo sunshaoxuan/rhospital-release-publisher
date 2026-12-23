@@ -165,7 +165,20 @@ async function launchFirst(f,inspect=false){
    assert((await call('execute',request)).status>=400);
    save(f.history,[]);
   }
-  const job=await call('execute',request);
+  const headers={};
+  if(f.bound){
+   const proof=installProof(f,adminPreviewDigest);
+   headers['x-rhospital-admin-install']=proof;
+   for(const bad of [{},{...headers,origin:'http://localhost'},{...headers,'sec-fetch-site':'cross-site'},
+     {...headers,forwarded:'for=127.0.0.1'},{...headers,'x-forwarded-for':'127.0.0.1'},
+     {...headers,host:'external.invalid'},{...headers,'content-type':'text/plain'},
+     {'x-rhospital-admin-install':adminPreviewDigest}]){
+    assert.equal((await call('execute',request,'POST',bad)).status,403);
+   }
+   assert(!fs.existsSync(f.history+'.admin-first-install'));
+   assert.deepEqual(read(f.state).calls,[]);
+  }
+  const job=await call('execute',request,'POST',headers);
   assert.equal(job.status,202,JSON.stringify(job.data));
   if(inspect)assert((await call('execute',request)).status>=400);
   let cancelled=false;
@@ -448,4 +461,84 @@ test('separate read-only material cannot cross authorization, candidate or diges
   assert((await empty.call('execute',{...f.request,adminPreviewDigest:preview.adminReadOnlyDigest.slice(12)})).status>=400);
   assert.deepEqual(unchanged(f),before);
  }finally{await empty.close();}
+});
+
+function installProof(f,preview){
+ const crypto=require('node:crypto');
+ const key=crypto.createHash('sha256').update('admin-install-key/v1\n').update(fs.readFileSync(f.file)).digest();
+ return crypto.createHmac('sha256',key).update('POST /api/execute\n'+preview).digest('hex');
+}
+function bindInstall(f,topology,expiresAt=new Date(Date.now()+3600000).toISOString()){
+ f.installation=f.bound=true;
+ f.auth={...f.auth,topology,expiresAt};
+ save(f.file,f.auth);
+ save(f.state,{...read(f.state),topology});
+ f.serviceDir=path.join(f.dir,'console','.service');
+ f.binding=path.join(f.serviceDir,'admin-first-install-8787.json');
+ save(f.binding,{authorizationFile:f.file,authorizationSha256:hash(fs.readFileSync(f.file))});
+ delete f.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+ f.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN=hash(fs.readFileSync(f.binding));
+}
+test('bound v2 installation requires direct local proof and two matching independent snapshots',async t=>{
+ const f=formal(t);
+ const facts={database:'fixture-db',authenticated:true,route:'private',ports:'unchanged',network:'fixture',acl:'fixture'};
+ const fingerprint=hash(JSON.stringify(facts));
+ const topology={...sample.installTopologyV2,beforeSha256:fingerprint,afterSha256:fingerprint};
+ bindInstall(f,topology);
+ const state=read(f.state);
+ state.game.database=facts.database;
+ state.snapshots={'admin-preflight':[facts,facts],'admin-deploy':[facts,facts]};
+ save(f.state,state);
+ const job=await launchFirst(f);
+ assert.equal(job.status,'EXECUTED',JSON.stringify(job.logs));
+ const history=read(f.history);
+ const receipt=admin.latest(history).adminReceipt;
+ assert.equal(receipt.installationDigest,hash(fs.readFileSync(f.file)));
+ assert(!Object.hasOwn(receipt.deployTopology,'databasePortsPrivate'));
+ for(const key of ['authorizedTopology','preflightTopology','deployTopology']){
+  assert.deepEqual(receipt[key],topology);
+  receipt[key].afterSha256='9'.repeat(64);
+  assert.throws(()=>admin.latest(history));
+  receipt[key].afterSha256=fingerprint;
+ }
+});
+test('managed pin never grants an upgrade, rehearsal or fallback and detects replacement',t=>{
+ const f=formal(t);
+ const pin=()=>f.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN;
+ const environment=()=>admin.installEnvironment(f.env,f.serviceDir,pin());
+ const v2=sample.installTopologyV2;
+ for(const expiration of [null,'invalid','2000-01-01T00:00:00.000Z','2099-02-30T00:00:00.000Z']){
+  bindInstall(f,v2,expiration);
+  assert.throws(environment,/绑定/);
+ }
+ bindInstall(f,sample.authorization.topology);
+ const env=environment();
+ assert(!JSON.stringify(env).includes(f.file));
+ const normal=createPlan(f.root,f.request,env);
+ assert.equal(normal.adminFirstInstall,true);
+ const {adminFirstInstall,...upgrade}=f.request;
+ assert.throws(()=>createPlan(f.root,upgrade,env));
+ assert.throws(()=>createPlan(f.root,{...upgrade,dryRun:true,adminRehearsal:true},env));
+ const now=t.mock.method(Date,'now',()=>Date.parse(f.auth.expiresAt));
+ assert.throws(()=>createPlan(f.root,f.request,env),/绑定/);
+ now.mock.restore();
+ const preview=normal.adminPreviewDigest;
+ assert.throws(()=>admin.assertInstallCaller({socket:{remoteAddress:'192.0.2.1',localAddress:'127.0.0.1',localPort:8787},
+  headers:{host:'127.0.0.1:8787','content-type':'application/json','x-rhospital-admin-install':installProof(f,preview)}},
+  {adminPreviewDigest:preview},env),/本机/);
+ fs.renameSync(f.file,f.file+'.old');
+ save(f.file,f.auth);
+ assert.throws(()=>createPlan(f.root,f.request,env),/绑定/);
+ for(const patch of [{databasePortsPrivate:true},{scope:'other'},{beforeSha256:'invalid'},
+   {afterSha256:'2'.repeat(64)},{databasePortsUnchangedAndPrivatePath:false},{hostNetworkUnchanged:false},
+   {authenticatedSameDatabase:false},{accessControlsUnchanged:undefined}]){
+  bindInstall(f,{...v2,...patch});
+  assert.throws(environment);
+ }
+ bindInstall(f,v2);
+ assert.throws(()=>createPlan(f.root,f.request,{...f.env,RELEASE_PUBLISHER_ADMIN_AUTHORIZATION:f.file}));
+ const pinned=environment();
+ save(f.file,{...f.auth,mode:'fixture',firstInstall:false});
+ assert.throws(()=>createPlan(f.root,f.request,pinned),/绑定/);
+ assert.deepEqual(read(f.state).calls,[]);
 });

@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 
 $repo = (Resolve-Path $RepositoryRoot).Path
 # Only the detached 8787 release runner may consume this installation-local binding.
-function Assert-PreviewFile([string]$File) {
+function Assert-PreviewFile([string]$File,[switch]$Install) {
   if ([string]::IsNullOrWhiteSpace($File) -or $File -match '[\x00-\x1f]' -or
       ![IO.Path]::IsPathRooted($File) -or [IO.Path]::GetFullPath($File) -cne $File -or
       ([Environment]::OSVersion.Platform -eq 'Win32NT' -and $File -cnotmatch '^[A-Za-z]:\\[^:]+$')) {
@@ -26,8 +26,15 @@ function Assert-PreviewFile([string]$File) {
   }
   if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
     $acl = Get-Acl -LiteralPath $File
+    $trusted = @('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    if ($Install -and $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+      throw 'Untrusted admin installation file owner'
+    }
     $write = [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership'
     foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($Install -and $rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {
+        throw 'Untrusted access to admin installation file'
+      }
       if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $write) -and
           $rule.IdentityReference.Value -in @('S-1-1-0','S-1-5-11','S-1-5-32-545','S-1-5-32-546')) {
         throw 'Preview file grants broad write access'
@@ -36,18 +43,29 @@ function Assert-PreviewFile([string]$File) {
   }
 }
 
+function Get-InstallDigest([byte[]]$Bytes) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+
 function Set-AdminPreviewBinding {
+  if (Test-Path Env:RELEASE_PUBLISHER_ADMIN_INSTALL_PIN) { throw 'Conflicting admin installation pin' }
   if ($Port -ne 8787 -or $repo -cne [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) { return }
   $runtime = [IO.DirectoryInfo]$repo
   if ($runtime.Name -cnotmatch '^[0-9a-f]{12}$' -or $runtime.Parent.Name -cne 'releases' -or
       $runtime.Parent.Parent.Name -cne '.service') { return }
   $service = $runtime.Parent.Parent
   $binding = Join-Path $service.FullName 'admin-preview-8787.json'
-  if (![IO.Directory]::GetFileSystemEntries($service.FullName,'admin-preview-8787.json').Length) { return }
+  $hasPreview = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-preview-8787.json').Length
+  $install = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-first-install-8787.json').Length -gt 0
+  if (!$hasPreview -and !$install) { return }
+  if ($install -and $hasPreview) { throw 'Conflicting admin bindings' }
+  if ($install) { $binding = Join-Path $service.FullName 'admin-first-install-8787.json' }
   if ((Test-Path Env:RELEASE_PUBLISHER_ADMIN_PREVIEW) -or (Test-Path Env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)) {
     throw 'Conflicting admin preview or execution configuration'
   }
-  Assert-PreviewFile $binding
+  Assert-PreviewFile $binding -Install:$install
   if (($runtime.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
       ($runtime.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked release directory' }
   $identity = @(git -C $repo rev-parse --path-format=absolute --git-common-dir HEAD --abbrev-ref HEAD)
@@ -57,19 +75,52 @@ function Set-AdminPreviewBinding {
       $identity[2] -cne 'HEAD') { throw 'Admin preview requires the installed detached release' }
   # Reject duplicate keys before ConvertFrom-Json can collapse them.
   if ((Get-Item -LiteralPath $binding -Force).Length -gt 16384) { throw 'Oversized admin preview binding' }
-  $json = [IO.File]::ReadAllText($binding,[Text.UTF8Encoding]::new($false,$true))
-  if ($json -cnotmatch '\A\s*\{\s*"previewFile"\s*:\s*"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"\s*\}\s*\z') {
-    throw 'Expected a single previewFile field'
+  $bytes = [IO.File]::ReadAllBytes($binding)
+  $json = [Text.UTF8Encoding]::new($false,$true).GetString($bytes).TrimStart([char]0xfeff)
+  $quoted = '"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+  if ($install) {
+    $fileField = '"authorizationFile"\s*:\s*' + $quoted
+    $hashField = '"authorizationSha256"\s*:\s*"[a-f0-9]{64}"'
+    if ($json -cnotmatch ("\A\s*\{\s*(?:$fileField\s*,\s*$hashField|$hashField\s*,\s*$fileField)\s*\}\s*\z")) {
+      throw 'Expected only authorizationFile and authorizationSha256'
+    }
+    $config = $json | ConvertFrom-Json
+    $preview = $config.authorizationFile
+  } else {
+    if ($json -cnotmatch ('\A\s*\{\s*"previewFile"\s*:\s*' + $quoted + '\s*\}\s*\z')) {
+      throw 'Expected a single previewFile field'
+    }
+    $preview = ($json | ConvertFrom-Json).previewFile
   }
-  $preview = ($json | ConvertFrom-Json).previewFile
-  Assert-PreviewFile $preview
+  Assert-PreviewFile $preview -Install:$install
   $separator = [IO.Path]::DirectorySeparatorChar
   foreach ($root in @($ProjectRoot,$repo)) {
     $prefix = [IO.Path]::GetFullPath($root).TrimEnd($separator) + $separator
     if ($preview.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Preview material must be external' }
   }
   if ($preview -eq $binding) { throw 'Preview material must be separate from its binding' }
-  $env:RELEASE_PUBLISHER_ADMIN_PREVIEW = $preview
+  if ($install) {
+    $raw = [IO.File]::ReadAllBytes($preview)
+    if ((Get-InstallDigest $raw) -cne $config.authorizationSha256) { throw 'Admin authorization digest mismatch' }
+    $auth = [Text.UTF8Encoding]::new($false,$true).GetString($raw) | ConvertFrom-Json
+    if ($auth.protocol -cne 'admin-environment/v1' -or $auth.target -cne 'admin' -or $auth.mode -cne 'production' -or
+        $auth.firstInstall -isnot [bool] -or !$auth.firstInstall -or $auth.noHistory -isnot [bool] -or !$auth.noHistory -or
+        $null -ne $auth.previous -or $null -ne $auth.migrationOwner -or
+        'previous' -cnotin $auth.PSObject.Properties.Name -or 'migrationOwner' -cnotin $auth.PSObject.Properties.Name) {
+      throw 'Expected production admin first installation without migrations'
+    }
+    Assert-PreviewFile $auth.driver -Install
+    foreach ($root in @($ProjectRoot,$repo)) {
+      $prefix = [IO.Path]::GetFullPath($root).TrimEnd($separator) + $separator
+      if ($auth.driver.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Admin driver must be external' }
+    }
+    if ((Get-InstallDigest ([IO.File]::ReadAllBytes($auth.driver))) -cne $auth.driverSha256) {
+      throw 'Admin driver digest mismatch'
+    }
+    $env:RELEASE_PUBLISHER_ADMIN_INSTALL_PIN = Get-InstallDigest $bytes
+  } else {
+    $env:RELEASE_PUBLISHER_ADMIN_PREVIEW = $preview
+  }
 }
 
 Set-AdminPreviewBinding

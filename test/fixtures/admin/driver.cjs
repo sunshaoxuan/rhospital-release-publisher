@@ -7,8 +7,18 @@ const first=mode==='production' && q.firstInstall===true && s.synthetic===true &
  path.basename(__dirname).startsWith('publisher-admin-') && q.previous===null && q.database==='none' &&
  q.migrations.length===0 && q.tree===s.tree && q.commit===s.commit && q.image===s.image;
 if((mode!=='fixture'&&!first)||target!=='admin'||runtime.service!=='hospital-admin')process.exit(2);
+if(process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN || process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)process.exit(11);
 s.calls.push(action);
 const service=runtime.service;
+function observedTopology(){
+ if(!s.snapshots)return s.topology;
+ const [before,after]=s.snapshots[action];
+ const snapshot=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+ return {...s.topology,beforeSha256:snapshot(before),afterSha256:snapshot(after),
+  authenticatedSameDatabase:after.authenticated && after.database===s.game.database,
+  databasePortsUnchangedAndPrivatePath:after.route==='private' && after.ports===before.ports,
+  hostNetworkUnchanged:after.network===before.network,accessControlsUnchanged:after.acl===before.acl};
+}
 let evidence;
 switch(action){
  case 'admin-package':
@@ -22,7 +32,7 @@ switch(action){
  case 'admin-preflight':
   evidence={service,previous:s.admin,backupReady:true,ledgerClean:!s.locked};
   if(first){
-   Object.assign(evidence,{instanceAbsent:!s.admin,residueAbsent:!s.residue,topology:s.topology});
+   Object.assign(evidence,{instanceAbsent:!s.admin,residueAbsent:!s.residue,topology:observedTopology()});
    if(s.omit)delete evidence.topology[s.omit];
    if(s.drift)fs.appendFileSync(__filename,'\n');
   }
@@ -33,13 +43,13 @@ switch(action){
   evidence={exclusive:true,applied:q.migrations};break;
  case 'admin-deploy':
   if(first){
-   if(s.admin || s.residue || JSON.stringify(q.topology)!==JSON.stringify(s.topology))process.exit(8);
+   if(s.admin || s.residue || JSON.stringify(q.topology)!==JSON.stringify(observedTopology()))process.exit(8);
    fs.writeFileSync(path.join(__dirname,'exclusive'),requestId,{flag:'wx'});
   }
   s.admin={target,image,imageId,commit};
   s.deploymentId=requestId;
   evidence={service,imageId,deploymentId:requestId};
-  if(first)Object.assign(evidence,{exclusiveCreated:!s.unowned,topology:{...s.topology,...s.deployOverride}});
+  if(first)Object.assign(evidence,{exclusiveCreated:!s.unowned,topology:{...observedTopology(),...s.deployOverride}});
   break;
  case 'admin-rollback':
   if(s.deploymentId!==q.deploymentId)process.exit(5);

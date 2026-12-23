@@ -309,5 +309,26 @@
     "siteVerified": false,
     "baseline": null,
     "adminReadOnlyDigest": "readonly-v1:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "installAuthorizationFields": {"expiresAt":"2000-01-01T00:00:00.000Z"},
+  "installBinding": {
+    "authorizationFile": "C:\\protected\\admin-first.json",
+    "authorizationSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "installTopologyV2": {
+    "sameExistingEnvironment": true,
+    "separateContainers": true,
+    "internalNetwork": true,
+    "sameDatabase": true,
+    "requiredResourcesReachable": true,
+    "noNewEnvironment": true,
+    "resourcePortsPrivate": true,
+    "scope": "admin-install/v2",
+    "databasePortsUnchangedAndPrivatePath": true,
+    "authenticatedSameDatabase": true,
+    "hostNetworkUnchanged": true,
+    "accessControlsUnchanged": true,
+    "beforeSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "afterSha256": "1111111111111111111111111111111111111111111111111111111111111111"
   }
 }

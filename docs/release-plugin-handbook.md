@@ -281,3 +281,15 @@ Windows 服务为用户进程单独创建环境。正式启动脚本 scripts/run
 previewFile 为应用目录和版本目录之外、已存在的规范本地绝对路径，内容仍为独立 admin-preview/v1 只读材料。安装方须保护两个文件及父目录写权限，仅允许受信维护身份修改。脚本拒绝链接、额外或重复字段、无效路径、Windows 常见公共组写权限及已有预览或执行授权变量冲突。绑定存在但核验失败会停止本次启动，不能回退至正式执行。
 
 仅本次 PowerShell 进程及其子进程获得 RELEASE_PUBLISHER_ADMIN_PREVIEW。绑定在启动脚本进入循环前读取一次，不设置 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION，不改变只读请求、材料校验或执行门禁。此代码交付不创建现场绑定，不启动或更新服务。受管启用和 Windows 权限核对由 PM 另行处理。
+
+### 受管 8787 正式首装绑定交接（默认关闭）
+
+本批仅交付代码与[离线样例](design/admin-first-install.example.json)，保持只读，不创建或启用绑定。正式更新由 PM 接续，更新不授予首装权限。真实材料、启用、现场操作和切流均需独立授权。
+
+* 仅安装根 .service/releases/提交前12位 的分离工作树、8787 启动器支持安装根 .service/admin-first-install-8787.json。与 admin-preview-8787.json、已有后台授权或预览变量互斥。无绑定时保留原流程。单独授权文件采用无 BOM 的 UTF-8。绑定、授权和驱动须为独立规范文件，无链接，父目录受保护。Windows 文件所有者和允许访问主体限 SYSTEM、管理员组与服务对应用户。不得把真实材料存入仓库、日志或请求。
+* 启动器仅向当前进程树传递绑定原始 SHA256，变量名 RELEASE_PUBLISHER_ADMIN_INSTALL_PIN。Node 启动即移除，仅在正式首装内部读取固定文件。授权路径不会注入全局或其他目标。绑定、授权、驱动替换或摘要漂移会阻断，禁止回退。原授权仍须满足[首装契约](design/release-plugin-producer-v1.md)，默认八项，独立范围必须明确声明并分别提供快照证据。
+* 首装计划仍为原有 POST /api/plan 正文。受管执行仅接受服务本机非浏览器直接 POST /api/execute，无查询参数。使用监听 IP 和端口作为 Host，连接两端 IP 必须相同，Content-Type 为 application/json。禁止浏览器来源、Referer、Sec-Fetch 和代理转发头。不得通过代理或远程控制台代发。
+* 仅此绑定下的执行请求另带 X-RHospital-Admin-Install。密钥为 ASCII 文本 `admin-install-key/v1`、单个 LF 字节和受保护授权文件原始字节顺序拼接后的 SHA256 二进制值。消息为 ASCII 文本 `POST /api/execute`、单个 LF 字节和本次 64 位小写 adminPreviewDigest，无尾换行。请求头取 HMAC-SHA256 小写十六进制。正文仍携带原摘要和候选。计划摘要本身无权执行。调用证明必须保密，不记录、不转发，不能替代本机访问控制和文件保护。
+* 仅在隔离环境验证了接口、文件驱动及启动参数。真实 Windows ACL、服务用户、现场快照可信度和数据库私网认证均须现场另验。绑定不是切流或修改数据库配置的许可。
+
+受管正式首装的独立授权顶层另须包含 expiresAt，格式为 UTC YYYY-MM-DDTHH:mm:ss.sssZ，纳入原始文件摘要。示例 installAuthorizationFields 仅展示新增字段，示例时间已过期。绑定仍仅有两个字段。Node 启动、计划、执行及每次授权复核均须早于到期时间，部署调用前再次检查。到期不续期、不自动重发，已发出的动作不会被强行中断，写入后复核失效时保留占用并人工复核。授权窗口须覆盖健康、回滚及登记。未绑定的 v1 授权不增字段。

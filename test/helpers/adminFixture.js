@@ -70,7 +70,7 @@ async function managed(f) {
  const git=(...args)=>text(home,...args);
  if(!fs.existsSync(path.join(home,'.git'))){
   git('init','-q','-b','master');
-  git('add','.');
+  git('add','server.js','package.json','src');
   git('-c','user.email=test@example.invalid','-c','user.name=Fixture','commit','-qm','synthetic publisher');
  }
  const env=Object.fromEntries(['PATH','Path','SystemRoot','TEMP','TMP','LANG','HOME'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
@@ -89,8 +89,17 @@ async function managed(f) {
   }
   delete settings.RELEASE_PUBLISHER_HISTORY_FILE;
  }
- const child=spawn(process.execPath,['server.js'],{cwd:runtime,windowsHide:true,env:{
-  ...env,...settings,RHOSPITAL_PROJECT_ROOT:f.root,RELEASE_PUBLISHER_PORT:'0',RELEASE_PUBLISHER_HOST:'127.0.0.1',
+ // Keep the real launch checks, redirect only the test listener to an ephemeral loopback port.
+ const args=f.bound?['-e',`
+  const proto=require('node:http').Server.prototype,listen=proto.listen;
+  proto.listen=function(port,host,cb){
+   if(port!==8787 || host!=='127.0.0.1' || process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN ||
+      process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)throw Error('unexpected service environment');
+   return listen.call(this,0,host,cb);
+  };
+  require('./server.js');`]:['server.js'];
+ const child=spawn(process.execPath,args,{cwd:runtime,windowsHide:true,env:{
+  ...env,...settings,RHOSPITAL_PROJECT_ROOT:f.root,RELEASE_PUBLISHER_PORT:f.bound?'8787':'0',RELEASE_PUBLISHER_HOST:'127.0.0.1',
   RELEASE_PUBLISHER_JEV_FIXTURE:'1',RELEASE_PUBLISHER_JOBS_FILE:path.join(f.dir,'jobs.json'),
   RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true'
  }});
@@ -111,7 +120,19 @@ async function managed(f) {
    if(child.exitCode!==null||child.signalCode)return;
    await new Promise(resolve=>{child.once('exit',resolve);child.kill();});
   },
-  async call(route,body,method='GET'){
+  async call(route,body,method='GET',headers={}){
+   if(f.bound && route==='execute'){
+    return new Promise((resolve,reject)=>{
+     const request=require('node:http').request(url+'/api/execute',{method:'POST',
+      headers:{'content-type':'application/json',...headers}},res=>{
+       let data='';
+       res.on('data',chunk=>{data+=chunk;});
+       res.on('end',()=>resolve({status:res.statusCode,data:JSON.parse(data)}));
+      });
+     request.on('error',reject);
+     request.end(JSON.stringify(body));
+    });
+   }
    const response=await fetch(url+'/api/'+route,{method,signal:AbortSignal.timeout(15000),
     ...(body?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}:{})});
    return {status:response.status,data:await response.json()};

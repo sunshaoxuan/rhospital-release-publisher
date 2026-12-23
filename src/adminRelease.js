@@ -144,6 +144,68 @@ const topology = Object.freeze({
   requiredResourcesReachable:true, noNewEnvironment:true, databasePortsPrivate:true, resourcePortsPrivate:true
 });
 
+function validTopology(value,allowScoped) {
+  if (same(value,topology)) return true;
+  if (!allowScoped || value?.scope!=='admin-install/v2' || typeof value.beforeSha256!=='string' ||
+      !digest.test(value.beforeSha256) || value.afterSha256!==value.beforeSha256) return false;
+  const {databasePortsPrivate,...shared} = topology;
+  return same(value,{...shared,scope:'admin-install/v2',databasePortsUnchangedAndPrivatePath:true,
+    authenticatedSameDatabase:true,hostNetworkUnchanged:true,accessControlsUnchanged:true,
+    beforeSha256:value.beforeSha256,afterSha256:value.beforeSha256});
+}
+
+// Kept outside enumerable child environments. Never export a generic authorization path.
+const installation = Symbol('admin first install');
+function installEnvironment(env,serviceDir,pin) {
+  requireAdmin(digest.test(pin) && !env.RELEASE_PUBLISHER_ADMIN_PREVIEW &&
+    !env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION,'首装绑定冲突');
+  const identities = new Map();
+  function checked(file,expected) {
+    const stat = fs.lstatSync(file,{bigint:true});
+    const id = [stat.dev,stat.ino,stat.birthtimeNs].join('/');
+    requireAdmin(path.isAbsolute(file) && fs.realpathSync(file)===file && stat.isFile() && stat.nlink===1n &&
+      (process.platform==='win32' || !(stat.mode & 0o022n)) &&
+      (!identities.has(file) || identities.get(file)===id),'首装文件路径、权限或身份变化');
+    identities.set(file,id);
+    const bytes = fs.readFileSync(file);
+    requireAdmin(typeof expected==='string' && digest.test(expected) && hash(bytes)===expected,'首装文件摘要漂移');
+    return bytes;
+  }
+  function read() {
+    try {
+      requireAdmin(!fs.lstatSync(path.join(serviceDir,'admin-preview-8787.json'),{throwIfNoEntry:false}),'绑定冲突');
+      const config = JSON.parse(checked(path.join(serviceDir,'admin-first-install-8787.json'),pin)
+        .toString('utf8').replace(/^\uFEFF/,''));
+      fields(config,'authorizationFile authorizationSha256');
+      const bytes = checked(config.authorizationFile,config.authorizationSha256);
+      const auth = JSON.parse(bytes.toString('utf8'));
+      requireAdmin(auth.protocol==='admin-environment/v1' && auth.mode==='production' && auth.target==='admin' &&
+        auth.firstInstall===true && auth.noHistory===true && auth.previous===null && auth.migrationOwner===null &&
+        typeof auth.expiresAt==='string' && Date.parse(auth.expiresAt)>Date.now() &&
+        new Date(auth.expiresAt).toISOString()===auth.expiresAt && validTopology(auth.topology,true),'首装授权不匹配');
+      checked(auth.driver,auth.driverSha256);
+      return {file:config.authorizationFile,bytes,auth};
+    } catch { throw Error('受管首装绑定、授权或驱动无效，请人工复核'); }
+  }
+  read();
+  return Object.defineProperty({...env},installation,{value:read});
+}
+
+function assertInstallCaller(req,body,env) {
+  const {remoteAddress,localAddress,localPort} = req.socket;
+  const host = localAddress?.includes(':') ? '['+localAddress+']' : localAddress;
+  const proof = req.headers['x-rhospital-admin-install'];
+  const deny = ()=>{throw Object.assign(Error('受管首装仅接受本机直接调用和独立证明'),{statusCode:403});};
+  if (!localAddress || remoteAddress!==localAddress || req.headers.host!==host+':'+localPort ||
+      !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']||'') ||
+      Object.keys(req.headers).some(k=>/^(?:origin$|referer$|sec-fetch-|forwarded|x-forwarded|x-real-ip|via$|proxy-)/i.test(k)) ||
+      !digest.test(body.adminPreviewDigest||'') || typeof proof!=='string' || !digest.test(proof)) deny();
+  const {bytes} = env[installation]();
+  const key = crypto.createHash('sha256').update('admin-install-key/v1\n').update(bytes).digest();
+  const expected = crypto.createHmac('sha256',key).update('POST /api/execute\n'+body.adminPreviewDigest).digest();
+  if (!crypto.timingSafeEqual(expected,Buffer.from(proof,'hex'))) deny();
+}
+
 function validateFirstRequest(request,allowReadOnly=false) {
   if (Object.hasOwn(request,'adminReadOnlyPreview') || Object.hasOwn(request,'adminReadOnlyDigest')) {
     requireAdmin(allowReadOnly && request.adminReadOnlyPreview===true,'只读预览仅限完整 /api/plan，不能执行');
@@ -180,7 +242,8 @@ function latest(history) {
       Number.isInteger(r.healthStatus) && r.healthStatus>=200 && r.healthStatus<300 &&
       same(r.actions?.map(a=>a.action),fixed) && digest.test(r.previewDigest) &&
       r.healthDeploymentId === r.deploymentId && r.actions?.find(a=>a.action==='admin-deploy')?.requestId === r.deploymentId &&
-      same(r.preflightTopology,topology) && same(r.deployTopology,topology) &&
+      validTopology(r.preflightTopology,Boolean(r.installationDigest)) && same(r.deployTopology,r.preflightTopology) &&
+      (!r.installationDigest || (digest.test(r.installationDigest) && same(r.authorizedTopology,r.preflightTopology))) &&
       same(entry.completedStepKeys,fixed) && r.source?.state==='PASS' &&
       r.source.candidateTree===r.tree && r.source.candidateCommit===r.commit &&
       digest.test(r.authorizationDigest),'正式首装缺少排他创建或健康回执');
@@ -249,7 +312,11 @@ function steps(spec,fixture) {
 // Only installation-owned files may grant a capability. No host path comes from HTTP or Git.
 function authorization(root,env,request,commit) {
   const readOnly = request.adminReadOnlyPreview===true;
-  const file = readOnly ? env.RELEASE_PUBLISHER_ADMIN_PREVIEW : env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+  const first = request.adminFirstInstall === true;
+  if (env[installation]) requireAdmin(first && !readOnly && request.releaseTarget==='admin' &&
+    request.dryRun===false,'受管绑定仅用于正式首装');
+  const bound = env[installation]?.();
+  const file = bound ? bound.file : readOnly ? env.RELEASE_PUBLISHER_ADMIN_PREVIEW : env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
   if (readOnly) requireAdmin(!env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION,
     '只读预览禁止同时配置正式执行授权');
   else if (!request.dryRun) requireAdmin(!env.RELEASE_PUBLISHER_ADMIN_PREVIEW,
@@ -271,12 +338,11 @@ function authorization(root,env,request,commit) {
     requireAdmin(file===material && stat.nlink===1 && (process.platform==='win32' || !(stat.mode & 0o022)),
       '只读材料必须使用独立受保护的规范文件');
   }
-  const auth = JSON.parse(fs.readFileSync(material,'utf8'));
-  const first = request.adminFirstInstall === true;
+  const auth = bound ? bound.auth : JSON.parse(fs.readFileSync(material,'utf8'));
   fields(auth,'protocol mode target candidate comparison tag runtime previous noHistory migrationOwner driver driverSha256' +
-    (first?' firstInstall tree image topology':''));
+    (first?' firstInstall tree image topology':'') + (bound?' expiresAt':''));
   if (first) requireAdmin(auth.firstInstall === true && auth.tree === text(root,'rev-parse',commit+'^{tree}') &&
-    auth.image === service+':'+auth.tag && same(auth.topology,topology),'首装授权树、镜像或拓扑不匹配');
+    auth.image === service+':'+auth.tag && validTopology(auth.topology,Boolean(bound)),'首装授权树、镜像或拓扑不匹配');
   requireAdmin(auth.protocol === (readOnly?'admin-preview/v1':'admin-environment/v1') && auth.target === 'admin' &&
     auth.mode === (readOnly?'read-only':fixture?'fixture':'production') && auth.candidate === commit &&
     sha.test(auth.comparison) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(auth.tag) &&
@@ -326,6 +392,8 @@ async function invoke(auth,root,input,signal) {
   requireAdmin(hash(fs.readFileSync(auth.driver)) === auth.driverSha256,'环境适配器已变化');
   const environment = Object.fromEntries(['SystemRoot','TEMP','TMP','LANG','TZ']
     .filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+  if (auth.expiresAt && input.action==='admin-deploy')
+    requireAdmin(Date.parse(auth.expiresAt)>Date.now(),'首装授权已到期');
   const output = await new Promise((resolve,reject)=>{
     const child = execFile(process.execPath,[auth.driver],{cwd:root,env:environment,signal,
       timeout:300000,maxBuffer:65536,windowsHide:true,encoding:'utf8'},(error,stdout)=>{
@@ -354,6 +422,7 @@ async function execute(root,plan,env,options,recheck) {
   const first = plan.adminFirstInstall === true;
   let healthFailed = false;
   const receipt = plan.adminReceipt = {protocol:'admin-release/v1',target:'admin',mode:auth.mode,
+    ...(env[installation]?{installationDigest:hash(env[installation]().bytes),authorizedTopology:auth.topology}:{}),
     ...(first?{firstInstall:true,authorizationDigest:data.authorizationDigest,previewDigest:plan.adminPreviewDigest}:{}),
     commit:plan.gitCommit,tree:data.tree,image:plan.imageTag,manifestDigest:data.manifestDigest,
     executionDigest:data.executionDigest,assessmentId:plan.config.releaseImpactAssessment.assessmentId,
@@ -430,7 +499,7 @@ async function execute(root,plan,env,options,recheck) {
           fields(evidence,'service previous backupReady ledgerClean'+(first?' instanceAbsent residueAbsent topology':''));
           if (first) {
             requireAdmin(evidence.instanceAbsent === true && evidence.residueAbsent === true &&
-              same(evidence.topology,topology),'首装存在实例、残留或拓扑不符');
+              same(evidence.topology,auth.topology),'首装存在实例、残留或拓扑不符');
             receipt.preflightTopology = evidence.topology;
             receipt.instanceAbsent = receipt.residueAbsent = true;
           }
@@ -445,7 +514,7 @@ async function execute(root,plan,env,options,recheck) {
         case 'admin-deploy':
           fields(evidence,'service imageId deploymentId'+(first?' exclusiveCreated topology':''));
           if (first) {
-            requireAdmin(evidence.exclusiveCreated === true && same(evidence.topology,topology),
+            requireAdmin(evidence.exclusiveCreated === true && same(evidence.topology,auth.topology),
               '首装未证明排他创建或部署拓扑不符');
             receipt.deployTopology = evidence.topology;
             receipt.exclusiveCreated = true;
@@ -538,4 +607,4 @@ function checkMigrations(migrations,history,mode) {
   for (const item of migrations) requireAdmin(!seen.has(item.file) && !seen.has(item.sha256),'共享迁移已有回执 ' + item.file);
 }
 
-module.exports = {validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};
+module.exports = {installEnvironment,assertInstallCaller,validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};
