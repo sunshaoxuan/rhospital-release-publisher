@@ -1,0 +1,262 @@
+{
+  "plan": {
+    "releaseTarget": "admin",
+    "adminFirstInstall": true,
+    "dryRun": false,
+    "includeStackDeploy": true,
+    "gitCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "appTag": "20261223"
+  },
+  "execute": {
+    "releaseTarget": "admin",
+    "adminFirstInstall": true,
+    "dryRun": false,
+    "includeStackDeploy": true,
+    "gitCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "appTag": "20261223",
+    "adminPreviewDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "execution": {
+    "version": 1,
+    "target": "admin",
+    "baseline": null,
+    "firstInstall": true,
+    "fixture": false,
+    "scope": {
+      "owned": {
+        "paths": [
+          "release/publisher/admin.json",
+          "release/publisher/admin-execution.json",
+          "release/publisher/checks/admin.test.mjs"
+        ],
+        "prefixes": [
+          "applications/hospital-admin/"
+        ]
+      },
+      "shared": {
+        "paths": [
+          "mvnw",
+          "applications/pom.xml",
+          "common/catalog.txt"
+        ],
+        "prefixes": []
+      },
+      "other": {
+        "paths": [],
+        "prefixes": [
+          "game/"
+        ]
+      }
+    },
+    "build": {
+      "maven": [
+        "./mvnw",
+        "-f",
+        "applications/pom.xml",
+        "-pl",
+        "hospital-admin",
+        "-am",
+        "package"
+      ],
+      "dockerfile": "applications/hospital-admin/Dockerfile",
+      "context": ".",
+      "jar": "applications/hospital-admin/target/hospital-admin.jar"
+    },
+    "runtime": {
+      "image": "hospital-admin",
+      "service": "hospital-admin",
+      "port": 8081,
+      "health": "/internal/health",
+      "status": 200,
+      "assets": "/admin-assets/"
+    },
+    "steps": [
+      "admin-source",
+      "admin-package",
+      "admin-image",
+      "admin-preflight",
+      "admin-deploy",
+      "admin-health"
+    ],
+    "rollback": "remove-new-admin-on-health-failure",
+    "database": "none"
+  },
+  "authorization": {
+    "protocol": "admin-environment/v1",
+    "mode": "production",
+    "target": "admin",
+    "firstInstall": true,
+    "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "cccccccccccccccccccccccccccccccccccccccc",
+    "comparison": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tag": "20261223",
+    "image": "hospital-admin:20261223",
+    "runtime": {
+      "image": "hospital-admin",
+      "service": "hospital-admin",
+      "port": 8081,
+      "health": "/internal/health",
+      "status": 200,
+      "assets": "/admin-assets/"
+    },
+    "previous": null,
+    "noHistory": true,
+    "migrationOwner": null,
+    "driver": "/offline/example/driver.cjs",
+    "driverSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "topology": {
+      "sameExistingEnvironment": true,
+      "separateContainers": true,
+      "internalNetwork": true,
+      "sameDatabase": true,
+      "requiredResourcesReachable": true,
+      "noNewEnvironment": true,
+      "databasePortsPrivate": true,
+      "resourcePortsPrivate": true
+    }
+  },
+  "deployRequest": {
+    "protocol": "admin-action/v1",
+    "requestId": "11111111-1111-4111-8111-111111111111",
+    "action": "admin-deploy",
+    "target": "admin",
+    "mode": "production",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "firstInstall": true,
+    "tree": "cccccccccccccccccccccccccccccccccccccccc",
+    "topology": {
+      "sameExistingEnvironment": true,
+      "separateContainers": true,
+      "internalNetwork": true,
+      "sameDatabase": true,
+      "requiredResourcesReachable": true,
+      "noNewEnvironment": true,
+      "databasePortsPrivate": true,
+      "resourcePortsPrivate": true
+    },
+    "runtime": {
+      "image": "hospital-admin",
+      "service": "hospital-admin",
+      "port": 8081,
+      "health": "/internal/health",
+      "status": 200,
+      "assets": "/admin-assets/"
+    },
+    "image": "hospital-admin:20261223",
+    "imageId": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "jarSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "previous": null,
+    "build": {
+      "maven": [
+        "./mvnw",
+        "-f",
+        "applications/pom.xml",
+        "-pl",
+        "hospital-admin",
+        "-am",
+        "package"
+      ],
+      "dockerfile": "applications/hospital-admin/Dockerfile",
+      "context": ".",
+      "jar": "applications/hospital-admin/target/hospital-admin.jar"
+    },
+    "packageArgs": [
+      "./mvnw",
+      "-f",
+      "applications/pom.xml",
+      "-pl",
+      "hospital-admin",
+      "-am",
+      "package",
+      "-DskipTests"
+    ],
+    "database": "none",
+    "migrations": []
+  },
+  "successResponses": [
+    {
+      "protocol": "admin-action/v1",
+      "requestId": "11111111-1111-4111-8111-111111111112",
+      "action": "admin-preflight",
+      "target": "admin",
+      "mode": "production",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state": "PASS",
+      "evidence": {
+        "service": "hospital-admin",
+        "previous": null,
+        "backupReady": true,
+        "ledgerClean": true,
+        "instanceAbsent": true,
+        "residueAbsent": true,
+        "topology": {
+          "sameExistingEnvironment": true,
+          "separateContainers": true,
+          "internalNetwork": true,
+          "sameDatabase": true,
+          "requiredResourcesReachable": true,
+          "noNewEnvironment": true,
+          "databasePortsPrivate": true,
+          "resourcePortsPrivate": true
+        }
+      }
+    },
+    {
+      "protocol": "admin-action/v1",
+      "requestId": "11111111-1111-4111-8111-111111111111",
+      "action": "admin-deploy",
+      "target": "admin",
+      "mode": "production",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state": "PASS",
+      "evidence": {
+        "service": "hospital-admin",
+        "imageId": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "deploymentId": "11111111-1111-4111-8111-111111111111",
+        "exclusiveCreated": true,
+        "topology": {
+          "sameExistingEnvironment": true,
+          "separateContainers": true,
+          "internalNetwork": true,
+          "sameDatabase": true,
+          "requiredResourcesReachable": true,
+          "noNewEnvironment": true,
+          "databasePortsPrivate": true,
+          "resourcePortsPrivate": true
+        }
+      }
+    },
+    {
+      "protocol": "admin-action/v1",
+      "requestId": "11111111-1111-4111-8111-111111111114",
+      "action": "admin-health",
+      "target": "admin",
+      "mode": "production",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state": "PASS",
+      "evidence": {
+        "service": "hospital-admin",
+        "imageId": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "deploymentId": "11111111-1111-4111-8111-111111111111",
+        "port": 8081,
+        "path": "/internal/health",
+        "status": 200
+      }
+    }
+  ],
+  "rollbackResponseAfterBound503": {
+    "protocol": "admin-action/v1",
+    "requestId": "11111111-1111-4111-8111-111111111115",
+    "action": "admin-rollback",
+    "target": "admin",
+    "mode": "production",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "state": "PASS",
+    "evidence": {
+      "service": "hospital-admin",
+      "imageId": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "deploymentId": "11111111-1111-4111-8111-111111111111",
+      "absent": true
+    }
+  }
+}

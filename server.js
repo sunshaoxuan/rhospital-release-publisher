@@ -11,6 +11,7 @@ const {
   readReleaseConfig,
   createPlan,
   executePlan,
+  reserveAdminFirst,
   diagnoseHistoryEntry,
   updateHistoryDiagnostics,
   appendReleaseHistory,
@@ -73,6 +74,7 @@ if (!Object.keys(process.env).some(key => key.startsWith('RELEASE_PUBLISHER_JEV_
 const jobStorePath = path.resolve(process.env.RELEASE_PUBLISHER_JOBS_FILE || path.join(__dirname, '.release-jobs.json'));
 const {installationOperationLock, acquireOperationLock, assertNoPublisherUpdate} = require('./src/publisherOperationLock');
 const publisherOperationLock = installationOperationLock(publisherRepositoryRoot);
+let adminJobStoreUncertain = false;
 let persistJobsTimer = null;
 let publisherRestartTimer = null;
 let publisherRestartPending = false;
@@ -441,7 +443,21 @@ function adminConfig(config) {
     lastAdminCommit:last?.releaseCommit || '',adminAuthorizationConfigured:Boolean(process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)};
 }
 
+function assertFirstJobsClear() {
+  const stored = fs.existsSync(jobStorePath) ? JSON.parse(fs.readFileSync(jobStorePath,'utf8')) : [];
+  if (adminJobStoreUncertain || !Array.isArray(stored) || stored.length ||
+      [...jobs.values()].some(j=>j.releaseTarget==='admin' &&
+        ['RUNNING','CANCELLING','RECOVERING','INTERRUPTED','RECOVERY_REQUIRED'].includes(j.status)))
+    throw Error('存在未决任务或任务记录不完整，禁止首装');
+}
+
 function prepareReleaseRequest(body, enforceChangedTarget) {
+  if (body.adminFirstInstall) {
+    assertFirstJobsClear();
+    if (!enforceChangedTarget && Object.hasOwn(body,'adminPreviewDigest')) throw Error('请重新请求首装预览');
+    return body;
+  }
+  require('./src/adminRelease').validateFirstRequest(body);
   if (body.releaseTarget === 'admin' && enforceChangedTarget) {
     if (!/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('后台执行必须锁定预览的完整提交');
     createPlan(projectRoot,body,process.env);
@@ -472,6 +488,15 @@ function createExecutionJob(body) {
   let id;
   try {
   id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  let reservation;
+  if (body.adminFirstInstall) {
+    assertFirstJobsClear();
+    reservation = reserveAdminFirst(projectRoot,body,process.env,id,()=>{
+      const owner = JSON.parse(fs.readFileSync(path.join(publisherOperationLock,'owner.json'),'utf8'));
+      if (owner.token!==lease.owner.token || owner.kind!=='job' || owner.pid!==process.pid)
+        throw Error('后台任务锁归属漂移');
+    });
+  }
   const createdAt = new Date().toISOString();
   const controller = new AbortController();
   const job = {
@@ -481,6 +506,7 @@ function createExecutionJob(body) {
     status: 'RUNNING',
     plan: null,
     releaseTarget:body.releaseTarget || 'game',
+    ...(reservation?{adminFirstInstall:true}:{}),
     logs: ['任务已创建，等待执行输出'],
     completedStepKeys: []
   };
@@ -488,7 +514,7 @@ function createExecutionJob(body) {
   jobControllers.set(id, controller);
   persistJobs();
   pruneJobs();
-  void runExecutionJobInIsolatedWorktree(job, body, controller, createdAt, lease).catch(error => {
+  void runExecutionJobInIsolatedWorktree(job, body, controller, createdAt, lease, reservation).catch(error => {
     console.error(`Publisher job finalization failed; inspect operation ownership: ${error.message}`);
   });
   return job;
@@ -499,7 +525,7 @@ function createExecutionJob(body) {
   }
 }
 
-async function runExecutionJobInIsolatedWorktree(job, body, controller, createdAt, lease) {
+async function runExecutionJobInIsolatedWorktree(job, body, controller, createdAt, lease, reservation) {
   let executionRoot = '';
   let sourceSetupLog = '';
   try {
@@ -525,6 +551,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       return;
     }
     const result = await executePlan(executionRoot, body, process.env, {
+      adminReservation:reservation,
       signal: controller.signal,
       onProgress(progress) {
         if (isTerminalJobStatus(job.status)) {
@@ -556,7 +583,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       id: job.id,
       createdAt,
       updatedAt: new Date().toISOString(),
-      status: 'ERROR',
+      status: reservation ? 'RECOVERY_REQUIRED' : 'ERROR',
       logs: (job.logs || []).concat(`ERROR: ${error.message}`)
     });
   } finally {
@@ -641,7 +668,11 @@ function loadStoredJobs() {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(jobStorePath, 'utf8'));
-    for (const item of Array.isArray(parsed) ? parsed : []) {
+    if (!Array.isArray(parsed)) throw Error('任务记录格式异常');
+    for (const item of parsed) {
+      if ((item.releaseTarget==='admin' || item.plan?.releaseTarget==='admin') &&
+          (!item.plan || isActiveJobStatus(item.status) || ['RECOVERY_REQUIRED','INTERRUPTED'].includes(item.status)))
+        adminJobStoreUncertain = true;
       if (!isActiveJobStatus(item.status)) {
         continue;
       }
@@ -651,6 +682,7 @@ function loadStoredJobs() {
     }
     persistJobs();
   } catch (error) {
+    adminJobStoreUncertain = true;
     console.error(`Job store load failed: ${error.message}`);
   }
 }

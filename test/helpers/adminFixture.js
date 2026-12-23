@@ -55,3 +55,52 @@ test('admin inputs',()=>{for(const file of ['../../../applications/hospital-admi
  return {root,dir,git,base,env,request,candidate,history,auth,file,state,previous,game,cleanup:()=>fs.rmSync(dir,{recursive:true,force:true})};
 }
 module.exports={fixture,save,read};
+
+// A standalone publisher copy keeps the installation lock and worktrees in the fixture.
+async function managed(f) {
+ const {spawn}=require('node:child_process');
+ const home=path.join(f.dir,'console'),source=path.resolve(__dirname,'../..');
+ fs.mkdirSync(path.join(home,'src'),{recursive:true});
+ for(const name of ['releaseConsoleView','releaseOutcomeStatus','releaseJobStore','releaseWorktree',
+  'publisherVersion','publisherOperationLock','releaseDiagnostics','releasePluginCandidate','releasePublisherCore'])
+  require(path.join(source,'src',name));
+ for(const file of Object.keys(require.cache).filter(file=>path.dirname(file)===path.join(source,'src')))
+  fs.copyFileSync(file,path.join(home,'src',path.basename(file)));
+ for(const name of ['server.js','package.json'])fs.copyFileSync(path.join(source,name),path.join(home,name));
+ const git=(...args)=>text(home,...args);
+ if(!fs.existsSync(path.join(home,'.git'))){
+  git('init','-q','-b','master');
+  git('add','.');
+  git('-c','user.email=test@example.invalid','-c','user.name=Fixture','commit','-qm','synthetic publisher');
+ }
+ const env=Object.fromEntries(['PATH','Path','SystemRoot','TEMP','TMP','LANG','HOME'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+ const child=spawn(process.execPath,['server.js'],{cwd:home,windowsHide:true,env:{
+  ...env,...f.env,RHOSPITAL_PROJECT_ROOT:f.root,RELEASE_PUBLISHER_PORT:'0',RELEASE_PUBLISHER_HOST:'127.0.0.1',
+  RELEASE_PUBLISHER_JEV_FIXTURE:'1',RELEASE_PUBLISHER_JOBS_FILE:path.join(f.dir,'jobs.json'),
+  RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true'
+ }});
+ let output='';
+ child.stderr.on('data',b=>{output+=b;});
+ const url=await new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{child.kill();reject(Error(output||'server timeout'));},10000);
+  child.once('error',reject);
+  child.once('exit',()=>{clearTimeout(timer);reject(Error(output));});
+  child.stdout.on('data',b=>{
+   output+=b;
+   const match=output.match(/http:\/\/127\.0\.0\.1:\d+/);
+   if(match){clearTimeout(timer);resolve(match[0]);}
+  });
+ });
+ return {
+  async close(){
+   if(child.exitCode!==null||child.signalCode)return;
+   await new Promise(resolve=>{child.once('exit',resolve);child.kill();});
+  },
+  async call(route,body,method='GET'){
+   const response=await fetch(url+'/api/'+route,{method,signal:AbortSignal.timeout(15000),
+    ...(body?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}:{})});
+   return {status:response.status,data:await response.json()};
+  }
+ };
+}
+module.exports.managed=managed;

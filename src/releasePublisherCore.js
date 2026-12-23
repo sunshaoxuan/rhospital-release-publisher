@@ -230,9 +230,61 @@ function checkedBaseline(history,policy){
   }
   return gameExecution.baseline(history,policy);
 }
-function createAdminPlan(projectRoot, request, env) {
+const {hash:adminHash} = require('./changeValidationReceipts');
+const firstReservations = new WeakSet();
+
+function firstHistory(env, reservation) {
+  const file = historyFile(env);
+  const marker = file+'.admin-first-install';
+  if (reservation) {
+    if (!firstReservations.has(reservation) || !fs.lstatSync(marker).isFile() ||
+        fs.readFileSync(marker,'utf8') !== reservation.record) throw Error('后台首装占用身份漂移');
+    reservation.checkOwner();
+  } else if (fs.lstatSync(marker,{throwIfNoEntry:false})) {
+    throw Error('后台首装已占用或已完成，须人工复核');
+  }
+  if (!fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()) throw Error('后台首装历史缺失或不可读');
+  const entries = JSON.parse(fs.readFileSync(file,'utf8'));
+  const ids = new Set();
+  if (!Array.isArray(entries)) throw Error('首装历史必须是数组');
+  for (const item of entries) {
+    if (!item || !['admin','game','forum'].includes(item.releaseTarget) ||
+        typeof item.dryRun !== 'boolean' || typeof item.status !== 'string' || !item.status ||
+        item.id === 'history-read-error' || (item.id && ids.has(item.id)) ||
+        (item.releaseTarget!=='admin' && item.adminReceipt != null) ||
+        (item.releaseTarget==='admin' && (!item.dryRun || item.status!=='DRY_RUN' ||
+          (item.adminReceipt && (item.adminReceipt.mode!=='fixture' || item.adminReceipt.target!=='admin')))))
+      throw Error('后台已有正式、未决或异常历史，禁止首装');
+    if (item.id) ids.add(item.id);
+  }
+  return entries;
+}
+
+function writeExclusive(file,contents) {
+  const fd = fs.openSync(file,'wx',0o600);
+  try {
+    fs.writeFileSync(fd,contents);
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+// Called under the installation job lock, before registering or starting the job.
+// A crash or a failed history write must never reopen the first-install path.
+function reserveAdminFirst(projectRoot,request,env,jobId,checkOwner) {
+  checkOwner();
+  const plan = createAdminPlan(projectRoot,request,env);
+  if (!plan.adminFirstInstall || request.adminPreviewDigest !== plan.adminPreviewDigest)
+    throw Error('首装预览缺失或已漂移');
+  const record = JSON.stringify({jobId,preview:plan.adminPreviewDigest,nonce:crypto.randomUUID()});
+  writeExclusive(historyFile(env)+'.admin-first-install',record);
+  const reservation = Object.freeze({record,checkOwner});
+  firstReservations.add(reservation);
+  return reservation;
+}
+
+function createAdminPlan(projectRoot, request, env, reservation) {
   assertNoReleaseTargetOverrides(request);
-  const history = readReleaseHistoryAll(projectRoot,env);
+  const history = request.adminFirstInstall ? firstHistory(env,reservation) : readReleaseHistoryAll(projectRoot,env);
   const commit = remoteMaster(projectRoot);
   const {analysis,auth} = adminRelease.bind(projectRoot,env,request,history,commit);
   const data = adminRelease.admit(projectRoot,analysis);
@@ -247,14 +299,19 @@ function createAdminPlan(projectRoot, request, env) {
     throw Error('admin 影响评估必须精确匹配后台步骤、插件单元和迁移');
   adminRelease.checkMigrations(data.migrations,history,auth.mode);
   const config = {...readReleaseConfig(projectRoot,'admin'),appTag,releaseImpactAssessment:assessment,
-    admin:{...data,authorizationDigest:require('./changeValidationReceipts').hash(auth)}};
-  return {releaseTarget:'admin',releaseTargetLabel:config.releaseTargetLabel,appTag,imageTag:config.imageName+':'+appTag,
+    admin:{...data,authorizationDigest:adminHash(auth)}};
+  if (request.adminFirstInstall && assessment.databaseImpact !== 'none')
+    throw Error('正式首装禁止数据库变更');
+  const first = request.adminFirstInstall ? {adminFirstInstall:true,
+    adminPreviewDigest:adminHash({admin:config.admin,history,commit,appTag,assessment})} : {};
+  return {...first,releaseTarget:'admin',releaseTargetLabel:config.releaseTargetLabel,appTag,imageTag:config.imageName+':'+appTag,
     gitBranch:analysis.gitBranch,gitCommit:commit,dryRun:request.dryRun,includeStackDeploy:true,
     adminRehearsal:request.adminRehearsal===true,changeAnalysis:analysis,config,
     steps:adminRelease.steps(data.spec,request.dryRun),guardrails:['仅操作 hospital-admin，禁止替换游戏或回滚共享数据库']};
 }
 
 function createPlan(projectRoot, request, env = process.env, phase='preview') {
+  adminRelease.validateFirstRequest(request);
   if (validateReleaseTarget(request.releaseTarget) === 'admin') return createAdminPlan(projectRoot,request,env);
   if((request.releaseTarget||'game')==='forum') return createBoundPlan(projectRoot,request,env);
   if (request.dryRun === false && !/^[0-9a-f]{40}$/.test(request.gitCommit))
@@ -1583,20 +1640,45 @@ function releaseStep({
 }
 
 async function executePlan(projectRoot, request, env = process.env, options = {}) {
+  adminRelease.validateFirstRequest(request);
   if (validateReleaseTarget(request.releaseTarget) === 'admin') {
-    const plan = createAdminPlan(projectRoot,request,env);
+    const reservation = options.adminReservation;
+    if (request.adminFirstInstall && !firstReservations.has(reservation)) throw Error('首装仅允许受管任务');
+    const plan = createAdminPlan(projectRoot,request,env,reservation);
+    if (plan.adminFirstInstall && request.adminPreviewDigest !== plan.adminPreviewDigest) throw Error('首装预览已漂移');
     if (plan.dryRun && !plan.adminRehearsal) {
       return {status:'DRY_RUN',plan,logs:['后台预览，未执行任何步骤'],completedStepKeys:[]};
     }
     if (request.gitCommit !== plan.gitCommit) throw Error('请使用预览锁定的 admin 完整提交');
-    const result = await adminRelease.execute(projectRoot,plan,env,options,()=>{
-      const current = createAdminPlan(projectRoot,request,env);
+    const recheck = ()=>{
+      const current = createAdminPlan(projectRoot,request,env,reservation);
+      if (plan.adminFirstInstall && current.adminPreviewDigest !== plan.adminPreviewDigest)
+        throw Error('首装授权、历史或候选漂移');
       if (current.config.admin.authorizationDigest !== plan.config.admin.authorizationDigest ||
           runGit(projectRoot,['rev-parse','HEAD']).trim() !== plan.gitCommit)
         throw Error('admin 写入前候选或环境授权漂移');
-    });
+    };
+    const result = await adminRelease.execute(projectRoot,plan,env,options,recheck);
     const entry = buildHistoryEntry(result.status,result.plan,result.logs,result.completedStepKeys);
-    appendReleaseHistory(projectRoot,entry,env);
+    if (plan.adminFirstInstall) {
+      try {
+        recheck();
+        if (result.status==='EXECUTED') {
+          options.signal?.throwIfAborted();
+          adminRelease.latest([entry]);
+        }
+        const file = historyFile(env);
+        const records = [entry,...firstHistory(env,reservation)];
+        const tmp = file+'.'+crypto.randomUUID()+'.tmp';
+        writeExclusive(tmp,JSON.stringify(records,null,2)+'\n');
+        fs.renameSync(tmp,file);
+        clearReleaseChangeAnalysisCache();
+      } catch (error) {
+        result.logs.push('首装结果无法安全登记，保留占用并人工复核 '+error.message);
+        result.status = 'RECOVERY_REQUIRED';
+        return result;
+      } finally { firstReservations.delete(reservation); }
+    } else appendReleaseHistory(projectRoot,entry,env);
     result.historyEntryId = entry.id;
     return result;
   }
@@ -2336,9 +2418,10 @@ function remoteMaster(projectRoot, gitRunner = spawnSync) {
 }
 
 function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, gitRunner = spawnSync) {
+  adminRelease.validateFirstRequest(request);
   if (validateReleaseTarget(request.releaseTarget) === 'admin') {
     assertNoReleaseTargetOverrides(request);
-    return adminRelease.bind(projectRoot,env,request,readReleaseHistoryAll(projectRoot,env),
+    return adminRelease.bind(projectRoot,env,request,request.adminFirstInstall ? firstHistory(env) : readReleaseHistoryAll(projectRoot,env),
       remoteMaster(projectRoot,gitRunner)).analysis;
   }
   const game = validateReleaseTarget(request.releaseTarget || 'game') === 'game';
@@ -4641,6 +4724,7 @@ module.exports = {
   gamePrd2RuntimeContractCommands, gameStaticDeliveryCheckCommand, relationsReleaseCheckCommand, tradePoolPostDeployCheckCommand, remoteSshCommand, remoteBashScriptCommand, runPowerShell,
   DEFAULT_REMOTE_COMPOSE_DIR,
   DEFAULT_FORUM_REMOTE_COMPOSE_DIR,
+  reserveAdminFirst,
   defaultProjectRoot,
   readReleaseConfig,
   createPlan,

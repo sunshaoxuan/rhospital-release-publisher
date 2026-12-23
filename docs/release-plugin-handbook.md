@@ -215,13 +215,13 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 
 ## 管理后台隔离接入
 
-应用按[后台协议](design/release-plugin-producer-v1.md)提交三份声明和检查。发布器控制台选择管理后台，使用环境授权的版本号和 master 候选。普通 dry run 仅预览。要执行隔离演练，应用须声明 fixture，环境另行授权并勾选后台演练。执行使用预览的完整提交与隔离工作树。回执在历史中按 admin 区分，记录源码提交、树、插件和执行摘要、检查身份、JAR SHA256、镜像 ID、部署及恢复结果。演练状态 DRY_RUN 不产生正式基线。首次正式发布仍禁止。
+应用按[后台协议](design/release-plugin-producer-v1.md)提交三份声明和检查。发布器控制台选择管理后台，使用环境授权的版本号和 master 候选。普通 dry run 仅预览。要执行隔离演练，应用须声明 fixture，环境另行授权并勾选后台演练。执行使用预览的完整提交与隔离工作树。回执在历史中按 admin 区分，记录源码提交、树、插件和执行摘要、检查身份、JAR SHA256、镜像 ID、部署及恢复结果。演练状态 DRY_RUN 不产生正式基线。正式首装仅通过下述受管接口，控制台演练不授予正式权限。
 
 环境在应用仓库外配置 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION，指向受保护 JSON 文件绝对路径。字段如下。
 
 | 字段 | 约束 |
 | --- | --- |
-| protocol、target、mode | admin-environment/v1、admin、fixture。production 模式不允许首次接入 |
+| protocol、target、mode | admin-environment/v1、admin、fixture。production 首装须满足下述扩展 |
 | candidate、comparison、tag | 完整 master 提交、独立比较提交、后台版本 |
 | runtime | 与应用对象完全一致，8081 和 /internal/health 仅为示例 |
 | noHistory、previous | 首次 true 和 null。后续 false 和含 target、commit、image、imageId 的旧后台身份 |
@@ -247,3 +247,14 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 先核实实际执行的发布器支持[嵌套归档契约](design/application-release-policy-v1.md#镜像归档与兼容矩阵)，旧发布器会拒绝对象。更新发布器时一并交付 src/GameImageArchive.java，运行镜像保留可启动源文件的 JDK 和 javap。应用方按[JSON 示例](design/game-image-paths.example.json)对照候选应用 JAR 填写顶层、共享库和排除项。声明保持与实际装配一致，禁止为绕过检查改用其他布局。
 
 在已获授权的生产前验证中核对 validate-game-image 的目录版本、迁移包和原成功标记，确认 before-production 停在计划中的首个生产动作之前。提示 missing entry 时按报错的外层或具体库核对路径。库匹配数异常时检查版本命名和重复依赖。出现 forbidden entry 或 conflicting source 时检查后台残留和重复打包。版本、字段或索引错误时核对声明来源的真实编译产物。不得仅凭源码或归档列表放行，也不自动重试、改装配参数或切换版本。
+
+
+### 正式首装交接，仅准备
+
+本批只提供受管接口与离线样例。未启用正式授权，未交付现场驱动。参见[协议和八项拓扑证明](design/release-plugin-producer-v1.md)与[合成报文](design/admin-first-install.example.json)。样例摘要、路径和身份不可用于现场。
+
+1. 环境方独立确认可读的历史数组、无后台正式记录及未决任务，保护安装锁、历史、任务文件和历史同目录的首装占用文件。仅在另行批准后才可配置外部授权和驱动。缺失、损坏、非数组历史不能当作空历史。禁止手工清空或以演练成功代替正式记录。
+2. 独立 POST /api/plan 使用样例 plan 字段，显式 releaseTarget 为 admin，adminFirstInstall 和 includeStackDeploy 为 true，dryRun 为 false，锁定 appTag 与完整 gitCommit。使用完整响应，预览只读，不启动驱动。核对 adminPreviewDigest、树、授权摘要、无生产基线、全部输入和步骤。
+3. 另获首装执行批准后，POST /api/execute 按原参数附上本次 adminPreviewDigest。受管进程在安装任务锁内复核，以独占方式创建历史文件名加 .admin-first-install 的持久记录，隔离工作树内复核远端、源码、制品、驱动、授权和历史。通过 GET /api/jobs/{id} 查任务。不得另开命令直跑或并发重发。
+4. 预检和部署分别检查同一既有环境、独立容器、内部网络、同库、共享资源可达、未建新环境、数据库端口不公开、资源端口不公开。逐项对照 adminReceipt 的 preflightTopology 和 deployTopology。核实无旧实例和残留、排他创建、部署身份与健康身份相同。只有正式健康通过且完整历史原子落盘才建立后台基线。中断、持久化失败、撤销或任何不确定结果均保留占用，转人工核实，禁止自动重试或删除占用文件。
+5. 首装和切流分别授权。首次从游戏移除管理功能前，由游戏方在游戏资材中声明后台已接管的验收证据。首装回执本身不授权移除、切流或游戏发布。真实拓扑、环境驱动排他性、权限及路由仍待现场独立核验。
