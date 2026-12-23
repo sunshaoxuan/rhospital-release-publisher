@@ -248,6 +248,10 @@ test('managed preview rejects unresolved persisted admin job',async t=>{
 
 const path=require('node:path');
 const {hash}=require('../src/changeValidationReceipts');
+function legacyUpdate(branch){
+ return branch==='origin/master'?'git checkout origin/master':
+  'git checkout '+branch+'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git pull --ff-only';
+}
 function legacy(count,index){
  const createdAt=new Date(Date.UTC(2025,1,1,1,index)).toISOString();
  const appTag=index%2?'20250201':'2025020101';
@@ -267,7 +271,7 @@ function legacy(count,index){
  const actions='local-check local-code local-code local-check local-check local-config build build production local-check remote-check production production remote-check'.split(' ');
  const stepSummary=keys.slice(0,count).map((key,i)=>({key,title:i===6?'编译应用产物':key,status:'done',durationMs:i===6?20:1,
   actionType:actions[i],productionAction:[8,11,12].includes(i),validation:'fixture',logs:[],
-  command:i===7?'docker build -f Dockerfile --build-arg APP_TAG='+appTag+' -t '+imageTag+' .':'fixture',
+  command:i===2?legacyUpdate(record.gitBranch):i===7?'docker build -f Dockerfile --build-arg APP_TAG='+appTag+' -t '+imageTag+' .':'fixture',
   ...(count===14?{validationCommand:''}:{})}));
  return {...record,stepSummary,releaseCommit:'a'.repeat(40),releaseCommitShort:'aaaaaaaa',
   releaseCommitDate:'2025-02-01 01:00:00 +0800',releaseCommitSubject:'fixture',imageUploadTarget:'fixture'};
@@ -297,6 +301,10 @@ test('read-only HTTP proves legacy shapes, blocks replay and preserves managed h
  const f=previewFixture(t);
  f.installation=true;
  const old=[14,14,14,14,14,9,8].map(legacy);
+ for(const [index,branch] of [[0,'codex/example-fix'],[1,'origin/master'],[5,'codex/test/item-2']]){
+  old[index].gitBranch=branch;
+  old[index].stepSummary[2].command=legacyUpdate(branch);
+ }
  const rows=[...Array.from({length:75},(_,i)=>({...f.game,id:'fixture-'+i})),...old];
  save(f.history,JSON.stringify(rows,null,2)+'\n');
  const server=await managed(f);
@@ -368,6 +376,11 @@ test('legacy inference fails closed on conflicting, incomplete or synthetic admi
    [nine,{imageTag:'hospital-admin:'+nine.appTag}],[nine,{projectRoot:'C:\\workspace\\other'}],
    [nine,{completedStepCount:8}],[nine,{dryRun:true}],[nine,{includeStackDeploy:true}],
    [nine,{stepSummary:nine.stepSummary.toReversed()}],[nine,{releaseCommitShort:'b'.repeat(8)}],
+   [eight,{gitBranch:'codex/example'}],[full,{gitBranch:'codex/impostor'}],
+   [nine,{stepSummary:nine.stepSummary.with(2,{...nine.stepSummary[2],command:legacyUpdate('master')+' '})}],
+   ...['codex/','codex//fake','codex/../fake','codex/name;echo','codex/f\n','codex/-option',
+    'codex/f$env','origin/codex/name','codex-fake/name','codex/'+'a'.repeat(123)].map(gitBranch=>
+    [full,{gitBranch,stepSummary:full.stepSummary.with(2,{...full.stepSummary[2],command:legacyUpdate(gitBranch)})}]),
    [full,{adminFirstInstall:true}],[full,{releaseCommit:'z'.repeat(40)}],[full,{stepCount:9}],
    [full,{stepSummary:full.stepSummary.slice(0,13)}],[full,{gitCommit:'a'.repeat(40)}],
    ...[2,10].map(i=>[eight,{logs:eight.logs.with(i,eight.logs[i]+'\n[RUN] admin-deploy')}]),

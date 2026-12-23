@@ -285,7 +285,6 @@ function provenLegacyGame(item) {
       item.completedStepCount!==count || item.projectRoot!=='C:\\workspace\\hospital-backend' ||
       typeof item.appTag!=='string' || !/^\d{8}(?:\d{2})?$/.test(item.appTag) ||
       item.imageTag!=='hospital-backend:'+item.appTag || item.gitCommit!=='latest' ||
-      !['master','origin/master'].includes(item.gitBranch) ||
       typeof item.createdAt!=='string' || !Number.isFinite(Date.parse(item.createdAt)) ||
       new Date(item.createdAt).toISOString()!==item.createdAt || item.id!==item.createdAt+'-'+item.appTag ||
       !exactLegacyFields(item.slowestStep,'key title durationMs') ||
@@ -295,6 +294,15 @@ function provenLegacyGame(item) {
       !Array.isArray(item.logs) || !item.logs.every(line=>typeof line==='string')) return false;
   if (count===8) return legacyEightSteps(item);
   if (!Array.isArray(item.stepSummary) || item.stepSummary.length!==count || !item.stepSummary[0]) return false;
+  const branch = item.gitBranch;
+  if (typeof branch!=='string' || branch.length>128 ||
+      !['master','origin/master'].includes(branch) &&
+      !/^codex\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/.test(branch)) return false;
+  // Match the historical generator literally, without evaluating the recorded command.
+  const checkout = 'git checkout '+branch;
+  const update = branch==='origin/master' ? checkout :
+    checkout+'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git pull --ff-only';
+  if (item.stepSummary[2]?.command!==update) return false;
   const validation = Object.hasOwn(item.stepSummary[0],'validationCommand');
   const fields = 'key title status durationMs actionType productionAction command validation logs'+
     (validation?' validationCommand':'');
