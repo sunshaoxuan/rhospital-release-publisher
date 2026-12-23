@@ -144,7 +144,15 @@ const topology = Object.freeze({
   requiredResourcesReachable:true, noNewEnvironment:true, databasePortsPrivate:true, resourcePortsPrivate:true
 });
 
-function validateFirstRequest(request) {
+function validateFirstRequest(request,allowReadOnly=false) {
+  if (Object.hasOwn(request,'adminReadOnlyPreview') || Object.hasOwn(request,'adminReadOnlyDigest')) {
+    requireAdmin(allowReadOnly && request.adminReadOnlyPreview===true,'只读预览仅限完整 /api/plan，不能执行');
+    fields(request,'releaseTarget adminFirstInstall adminReadOnlyPreview dryRun includeStackDeploy gitCommit appTag');
+    requireAdmin(request.adminFirstInstall===true && request.releaseTarget==='admin' &&
+      request.dryRun===false && request.includeStackDeploy===true && typeof request.appTag==='string' &&
+      typeof request.gitCommit==='string' && sha.test(request.gitCommit),'只读预览必须锁定正式首装目标和完整提交');
+    return;
+  }
   if (!Object.hasOwn(request,'adminFirstInstall') && !Object.hasOwn(request,'adminPreviewDigest')) return;
   requireAdmin(request.adminFirstInstall === true && request.releaseTarget === 'admin' &&
     request.dryRun === false && request.includeStackDeploy === true && !request.adminRehearsal &&
@@ -240,7 +248,12 @@ function steps(spec,fixture) {
 
 // Only installation-owned files may grant a capability. No host path comes from HTTP or Git.
 function authorization(root,env,request,commit) {
-  const file = env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+  const readOnly = request.adminReadOnlyPreview===true;
+  const file = readOnly ? env.RELEASE_PUBLISHER_ADMIN_PREVIEW : env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+  if (readOnly) requireAdmin(!env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION,
+    '只读预览禁止同时配置正式执行授权');
+  else if (!request.dryRun) requireAdmin(!env.RELEASE_PUBLISHER_ADMIN_PREVIEW,
+    '配置只读预览材料时禁止后台正式执行');
   const fixture = request.dryRun === true;
   function external(filename) {
     requireAdmin(typeof filename === 'string' && path.isAbsolute(filename) &&
@@ -252,14 +265,20 @@ function authorization(root,env,request,commit) {
     }
     return real;
   }
-  const auth = JSON.parse(fs.readFileSync(external(file),'utf8'));
+  const material = external(file);
+  if (readOnly) {
+    const stat = fs.statSync(material);
+    requireAdmin(file===material && stat.nlink===1 && (process.platform==='win32' || !(stat.mode & 0o022)),
+      '只读材料必须使用独立受保护的规范文件');
+  }
+  const auth = JSON.parse(fs.readFileSync(material,'utf8'));
   const first = request.adminFirstInstall === true;
   fields(auth,'protocol mode target candidate comparison tag runtime previous noHistory migrationOwner driver driverSha256' +
     (first?' firstInstall tree image topology':''));
   if (first) requireAdmin(auth.firstInstall === true && auth.tree === text(root,'rev-parse',commit+'^{tree}') &&
     auth.image === service+':'+auth.tag && same(auth.topology,topology),'首装授权树、镜像或拓扑不匹配');
-  requireAdmin(auth.protocol === 'admin-environment/v1' && auth.target === 'admin' &&
-    auth.mode === (fixture?'fixture':'production') && auth.candidate === commit &&
+  requireAdmin(auth.protocol === (readOnly?'admin-preview/v1':'admin-environment/v1') && auth.target === 'admin' &&
+    auth.mode === (readOnly?'read-only':fixture?'fixture':'production') && auth.candidate === commit &&
     sha.test(auth.comparison) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(auth.tag) &&
     auth.tag !== 'latest' && (!request.appTag || request.appTag === auth.tag),'环境授权的模式、版本或候选不匹配');
   requireAdmin(auth.driver === external(auth.driver) && hash(fs.readFileSync(auth.driver)) === auth.driverSha256,
@@ -273,8 +292,8 @@ function authorization(root,env,request,commit) {
   return auth;
 }
 
-function bind(root,env,request,history,commit) {
-  validateFirstRequest(request);
+function bind(root,env,request,history,commit,allowReadOnly=false) {
+  validateFirstRequest(request,allowReadOnly);
   requireAdmin(request.releaseTarget === 'admin' && typeof request.dryRun === 'boolean' &&
     !request.remoteRehearsal && !request.recoveryTicket && !request.boundary &&
     !Object.hasOwn(request,'fixtureComparison'),'后台请求模式无效');
@@ -326,6 +345,8 @@ async function invoke(auth,root,input,signal) {
 }
 
 async function execute(root,plan,env,options,recheck) {
+  requireAdmin(!Object.hasOwn(plan,'adminReadOnlyPreview') && !Object.hasOwn(plan,'adminReadOnlyDigest') &&
+    plan.executionAllowed!==false,'只读预览禁止执行');
   const data = plan.config.admin, spec = data.spec;
   const logs = [], completedStepKeys = [], fixture = plan.dryRun;
   const auth = authorization(root,env,plan,plan.gitCommit);

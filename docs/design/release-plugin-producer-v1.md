@@ -250,3 +250,18 @@ steps 顺序见模板，requiredChecks 精确包含这些步骤及入选 Source 
 | resourcePortsPrivate | 不公开内部资源端口 |
 
 admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollback 沿用该 ID 和 removeNew 为 true。驱动撤销前须原子核实本次创建归属和镜像，仅允许移除该新增实例，回执确认 absent 为 true。只有完整 PASS 信封中服务、镜像、端口、路径和部署身份全部匹配且 HTTP 状态明确为 400 至 599 才按声明撤销。PASS 表示完成探测，健康通过另需命中声明的成功状态。超时、中断、取消、错配、状态不明均停止人工复核。样例中撤销回执属于独立的 503 分支，不能接在成功路径后执行。
+
+### admin 首装无执行权预览
+
+仅用于首装材料核对。[合成报文](admin-first-install.example.json)中的 readOnlyPlan、readOnlyMaterial、readOnlyResponseFields 分别为完整请求、独立材料和响应关键字段。不得把样例当作授权或现场记录。
+
+* 仅 POST /api/plan，无查询参数。严格七字段为 releaseTarget 取 admin，adminFirstInstall、adminReadOnlyPreview、includeStackDeploy 均为 true，dryRun 为 false，gitCommit 为远端 master 的完整提交，appTag 为材料指定版本。dryRun 区分应用夹具，执行权由独立协议隔离。拒绝路径、驱动、历史、环境覆盖、摘要及其他字段。
+* 服务进程只从 RELEASE_PUBLISHER_ADMIN_PREVIEW 指定的规范绝对路径读取独立受保护的普通文件。协议 admin-preview/v1，mode 为 read-only。其余封闭字段沿用正式首装材料，含 firstInstall、target、candidate、tree、comparison、tag、image、runtime、previous、noHistory、migrationOwner、topology、driver 和 driverSha256。驱动仅按路径读文件核对摘要，不启动。材料和驱动均不得由应用提供。禁止与 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION 同时配置用于正式后台操作。只读模式不回退到正式授权，正式授权也不接受预览材料。
+* 按相同候选、严格祖先、全量输入、影响声明、历史、占用和八项拓扑声明检查，保持 baseline 为 null。校验任务及更新锁空闲，不获取写锁，不建立任务和发布工作树，不运行 Source、驱动或现场探测。响应协议 admin-readonly-plan/v1，executionAllowed 与 siteVerified 均为 false。返回步骤名、输入、检查、声明的拓扑和身份供人工核对。adminReadOnlyDigest 以 readonly-v1: 开头，摘要域为 admin-readonly-plan/v1，覆盖独立材料、原历史数组、候选、执行声明及检查。响应不提供 adminPreviewDigest、执行配置和授权摘要。
+* 只读请求、响应和摘要均不得交给 /api/execute。移除标记、改写摘要名或去掉前缀不产生执行权限。正式首装仍要求独立执行授权和新取得的正式预览摘要。升级须有后台成功基线，演练须有独立夹具。不得把预览当成授权、现场验收、接管或切流证明。
+
+### 首装对早期历史的只读识别
+
+仅在首装检查中，对完全没有 releaseTarget 键的记录核对历史生成器。7329fbf 引入历史，30b8ac7 增加计时，ae6085d 增加提交和逐步摘要，ff52cf9 引入多目标。只接受对应封闭结构，原对象保留在原数组位置，不加目标、不改写、不删除、不建立基线。不能按日期、版本或记录数量放行。
+
+共同证据包括 EXECUTED、dryRun 为 false、规范创建时间与版本组成的 id、8 或 10 位数字版本、精确镜像 hospital-backend 加冒号和版本、C:\workspace\hospital-backend、完整步数与部署开关、原生时间和来源字段。8 步只认 master 最新提交、无部署、最慢步骤为编译应用产物、原生 12 条日志含状态、短提交、获取和更新命令及匹配的 Git 输出。9 步无部署，14 步追加 SSH、编排、部署和运行核对。两者均需完整提交、匹配的 8 位短提交、全部 done、步骤顺序、动作类型、耗时及精确 Docker 构建命令一致。未知格式或冲突停止，不推定为游戏。原生结构识别不能代替受保护历史的来源和完整性管理。

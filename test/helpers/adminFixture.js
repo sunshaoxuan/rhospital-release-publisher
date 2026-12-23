@@ -74,8 +74,23 @@ async function managed(f) {
   git('-c','user.email=test@example.invalid','-c','user.name=Fixture','commit','-qm','synthetic publisher');
  }
  const env=Object.fromEntries(['PATH','Path','SystemRoot','TEMP','TMP','LANG','HOME'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
- const child=spawn(process.execPath,['server.js'],{cwd:home,windowsHide:true,env:{
-  ...env,...f.env,RHOSPITAL_PROJECT_ROOT:f.root,RELEASE_PUBLISHER_PORT:'0',RELEASE_PUBLISHER_HOST:'127.0.0.1',
+ let runtime=home;
+ const settings={...f.env};
+ if(f.installation){
+  const head=git('rev-parse','HEAD');
+  runtime=path.join(home,'.service','releases',head.slice(0,12));
+  if(!fs.existsSync(runtime)){
+   git('worktree','add','-q','--detach',runtime,head);
+   const canonical=path.join(home,'.release-history.json');
+   fs.copyFileSync(f.history,canonical);
+   f.history=canonical;
+   f.link=path.join(runtime,'.release-history.json');
+   fs.symlinkSync(canonical,f.link,'file');
+  }
+  delete settings.RELEASE_PUBLISHER_HISTORY_FILE;
+ }
+ const child=spawn(process.execPath,['server.js'],{cwd:runtime,windowsHide:true,env:{
+  ...env,...settings,RHOSPITAL_PROJECT_ROOT:f.root,RELEASE_PUBLISHER_PORT:'0',RELEASE_PUBLISHER_HOST:'127.0.0.1',
   RELEASE_PUBLISHER_JEV_FIXTURE:'1',RELEASE_PUBLISHER_JOBS_FILE:path.join(f.dir,'jobs.json'),
   RELEASE_PUBLISHER_DISABLE_SSH_RESOLVE:'true',RELEASE_PUBLISHER_DISABLE_DOCKER_CONTEXT_RESOLVE:'true'
  }});

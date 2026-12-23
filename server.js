@@ -250,6 +250,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/plan' && req.method === 'POST') {
       const body = await readBody(req);
+      if (Object.hasOwn(body,'adminReadOnlyPreview')) {
+        assertPublisherActionReady({readOnly:true});
+        if (requestUrl.search) throw Error('后台只读预览只提供完整响应');
+        assertReadOnlyIdle();
+        const preview = createPlan(projectRoot,body,process.env);
+        assertReadOnlyIdle();
+        return sendJson(res,200,preview);
+      }
       assertPublisherActionReady();
       const plan=createPlan(projectRoot,prepareReleaseRequest(body,false));
       if(requestUrl.searchParams.get('view')==='summary')return sendJson(res,200,previewStore.put(plan));
@@ -348,7 +356,7 @@ function hasActivePublisherJobs() {
   return Boolean(recoveryProgress) || jobControllers.size > 0 || [...jobs.values()].some(job => isActiveJobStatus(job.status));
 }
 
-function assertPublisherActionReady() {
+function assertPublisherActionReady({readOnly=false}={}) {
   assertNoPublisherUpdate(publisherOperationLock);
   if (publisherRestartPending) {
     const error = new Error('发布器正在等待受控重启，发布计划和执行已锁定，请稍后重试。');
@@ -357,7 +365,7 @@ function assertPublisherActionReady() {
     throw error;
   }
   const versionStatus = currentPublisherVersionStatus();
-  schedulePublisherRestart(versionStatus);
+  if (!readOnly) schedulePublisherRestart(versionStatus);
   return assertPublisherActionVersion(versionStatus);
 }
 
@@ -451,13 +459,25 @@ function assertFirstJobsClear() {
     throw Error('存在未决任务或任务记录不完整，禁止首装');
 }
 
+function assertReadOnlyIdle() {
+  if (hasActivePublisherJobs() || fs.lstatSync(publisherOperationLock,{throwIfNoEntry:false}))
+    throw Error('发布器任务或更新锁占用，禁止只读预览');
+  assertFirstJobsClear();
+}
+
 function prepareReleaseRequest(body, enforceChangedTarget) {
+  require('./src/adminRelease').validateFirstRequest(body);
+  if (body.releaseTarget==='admin' && body.dryRun!==true && process.env.RELEASE_PUBLISHER_ADMIN_PREVIEW)
+    throw Error('当前后台仅允许独立只读预览');
   if (body.adminFirstInstall) {
     assertFirstJobsClear();
+    if (enforceChangedTarget && !process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)
+      throw Error('缺少独立的后台正式执行授权');
+    if (enforceChangedTarget && (typeof body.adminPreviewDigest!=='string' ||
+        !/^[a-f0-9]{64}$/.test(body.adminPreviewDigest))) throw Error('需要正式首装预览摘要');
     if (!enforceChangedTarget && Object.hasOwn(body,'adminPreviewDigest')) throw Error('请重新请求首装预览');
     return body;
   }
-  require('./src/adminRelease').validateFirstRequest(body);
   if (body.releaseTarget === 'admin' && enforceChangedTarget) {
     if (!/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('后台执行必须锁定预览的完整提交');
     createPlan(projectRoot,body,process.env);

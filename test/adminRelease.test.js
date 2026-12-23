@@ -189,8 +189,13 @@ async function launchFirst(f,inspect=false){
 
 test('managed HTTP first install binds preview, exclusive deployment and durable admin baseline',async t=>{
  const f=formal(t);
+ f.installation=true;
  const game=read(f.state).game;
  const job=await launchFirst(f,true);
+ assert.equal(fs.realpathSync(f.link),f.history);
+ assert(fs.lstatSync(f.link).isSymbolicLink());
+ assert(fs.existsSync(f.history+'.admin-first-install'));
+ assert(!fs.existsSync(f.link+'.admin-first-install'));
  assert.equal(job.status,'EXECUTED',JSON.stringify(job.logs));
  const record=admin.latest(read(f.history));
  assert.equal(record.releaseCommit,f.candidate);
@@ -239,4 +244,195 @@ test('managed preview rejects unresolved persisted admin job',async t=>{
   assert.match(result.data.message,/未决/);
   assert.deepEqual(read(f.state).calls,[]);
  }finally{await server.close();}
+});
+
+const path=require('node:path');
+const {hash}=require('../src/changeValidationReceipts');
+function legacy(count,index){
+ const createdAt=new Date(Date.UTC(2025,1,1,1,index)).toISOString();
+ const appTag=index%2?'20250201':'2025020101';
+ const imageTag='hospital-backend:'+appTag;
+ const paths=['src/example.txt','说明/文档.md','build/file.xml','a b.txt'];
+ const record={id:createdAt+'-'+appTag,createdAt,status:'EXECUTED',dryRun:false,appTag,imageTag,
+  gitBranch:'master',gitCommit:'latest',includeStackDeploy:count===14,projectRoot:'C:\\workspace\\hospital-backend',
+  dockerTarget:'fixture',sshTarget:'fixture',remoteComposeDir:'/fixture',stepCount:count,completedStepCount:count,
+  totalDurationMs:count+19,slowestStep:{key:'compile-artifact',title:'编译应用产物',durationMs:20},
+  logs:['[START] 检查本地代码状态','[RUN] git status --short --branch; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git rev-parse --short HEAD',
+   ['## master...origin/master',...paths.map(p=>' M '+p),'?? 未跟踪.txt'].join('\n'),'aabbccdd','[DONE] 检查本地代码状态，用时 1ms','[START] 获取远端代码',
+   '[RUN] git fetch --prune origin','[DONE] 获取远端代码，用时 1ms','[START] 更新到分支最新提交',
+   '[RUN] git checkout master; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git pull --ff-only',
+   [...paths.map(p=>'M\t'+p),"Your branch is up to date with 'origin/master'."].join('\n'),"Already on 'master'"]};
+ if(count===8)return record;
+ const keys='git-status-before-update git-fetch git-update capture-release-commit validate-release-input save-run-config compile-artifact build-image publish-image resolve-ssh-target read-remote-compose update-remote-compose deploy-stack final-runtime-check'.split(' ');
+ const actions='local-check local-code local-code local-check local-check local-config build build production local-check remote-check production production remote-check'.split(' ');
+ const stepSummary=keys.slice(0,count).map((key,i)=>({key,title:i===6?'编译应用产物':key,status:'done',durationMs:i===6?20:1,
+  actionType:actions[i],productionAction:[8,11,12].includes(i),validation:'fixture',logs:[],
+  command:i===7?'docker build -f Dockerfile --build-arg APP_TAG='+appTag+' -t '+imageTag+' .':'fixture',
+  ...(count===14?{validationCommand:''}:{})}));
+ return {...record,stepSummary,releaseCommit:'a'.repeat(40),releaseCommitShort:'aaaaaaaa',
+  releaseCommitDate:'2025-02-01 01:00:00 +0800',releaseCommitSubject:'fixture',imageUploadTarget:'fixture'};
+}
+function previewFixture(t){
+ const f=formal(t);
+ const previewFile=path.join(f.dir,'preview.json');
+ f.material={...sample.readOnlyMaterial,candidate:f.candidate,comparison:f.base,tree:f.auth.tree,
+  driver:f.auth.driver,driverSha256:f.auth.driverSha256};
+ save(previewFile,f.material);
+ fs.chmodSync(previewFile,0o600);
+ f.env.RELEASE_PUBLISHER_ADMIN_PREVIEW=previewFile;
+ delete f.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+ f.previewFile=previewFile;
+ f.preview={...sample.readOnlyPlan,gitCommit:f.candidate};
+ return f;
+}
+function unchanged(f){
+ const stamp=file=>{
+  const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  return stat?[stat.ino,stat.mtimeMs,hash(fs.readFileSync(file))]:null;
+ };
+ return [f.history,f.history+'.admin-first-install',f.state,path.join(f.dir,'jobs.json'),
+  path.join(f.dir,'console','.service','publisher-operation.lock','owner.json')].map(stamp);
+}
+test('read-only HTTP proves legacy shapes, blocks replay and preserves managed history bytes and links',async t=>{
+ const f=previewFixture(t);
+ f.installation=true;
+ const old=[14,14,14,14,14,9,8].map(legacy);
+ const rows=[...Array.from({length:75},(_,i)=>({...f.game,id:'fixture-'+i})),...old];
+ save(f.history,JSON.stringify(rows,null,2)+'\n');
+ const server=await managed(f);
+ try{
+  const {call}=server;
+  const before=unchanged(f);
+  const {status,data}=await call('plan',f.preview);
+  assert.equal(status,200,JSON.stringify(data));
+  assert.equal(data.protocol,'admin-readonly-plan/v1');
+  assert(data.adminReadOnlyPreview && data.executionAllowed===false && data.siteVerified===false);
+  assert.equal(data.baseline,null);
+  assert.equal(data.tree,f.auth.tree);
+  assert.equal(data.changedPaths.length,8);
+  assert.equal(data.driverSha256,f.auth.driverSha256);
+  assert.match(data.adminReadOnlyDigest,/^readonly-v1:[a-f0-9]{64}$/);
+  assert(!('adminPreviewDigest' in data || 'config' in data || 'authorizationDigest' in data));
+  assert(!JSON.stringify(data).includes(f.dir));
+  assert.equal((await call('plan',f.preview)).data.adminReadOnlyDigest,data.adminReadOnlyDigest);
+  const {adminFirstInstall,...upgrade}=f.request;
+  for(const body of [data,f.preview,f.request,upgrade,{...f.preview,adminReadOnlyPreview:false},
+    {...f.request,adminReadOnlyDigest:data.adminReadOnlyDigest},{...f.request,adminPreviewDigest:data.adminReadOnlyDigest},
+    {...f.request,adminPreviewDigest:data.adminReadOnlyDigest.split(':')[1]},
+    {...upgrade,adminReadOnlyDigest:data.adminReadOnlyDigest},{...f.preview,releaseTarget:'game'}])
+   assert((await call('execute',body)).status>=400);
+  for(const bad of [{dryRun:true},{adminFirstInstall:false},{releaseTarget:'forum'},{driver:f.auth.driver},
+    {file:f.previewFile},{adminPreviewDigest:'a'.repeat(64)},{gitCommit:f.base},{adminRehearsal:true}])
+   assert((await call('plan',{...f.preview,...bad})).status>=400);
+  assert((await call('plan?view=summary',f.preview)).status>=400);
+  assert((await call('changes',f.preview)).status>=400);
+  assert((await call('plan',f.request)).status>=400);
+  assert.deepEqual(unchanged(f),before);
+  assert.deepEqual(read(f.history),rows);
+  assert.equal(fs.readlinkSync(f.link),f.history);
+  assert(!fs.existsSync(f.link+'.admin-first-install'));
+  assert(!fs.existsSync(path.join(path.dirname(f.link),'.release-worktrees')));
+  for(const name of [f.history+'.admin-first-install',f.link+'.admin-first-install']){
+   save(name,'reserved');
+   assert((await call('plan',f.preview)).status>=400);
+   assert.equal(fs.readFileSync(name,'utf8'),'reserved');
+   fs.unlinkSync(name);
+  }
+  const lock=path.join(f.dir,'console','.service','publisher-operation.lock');
+  save(path.join(lock,'owner.json'),{kind:'job',token:'existing'});
+  assert((await call('plan',f.preview)).status>=400);
+  assert.equal(read(path.join(lock,'owner.json')).token,'existing');
+  fs.rmSync(lock,{recursive:true});
+  const other=path.join(f.dir,'unmanaged.json');
+  save(other,[]);
+  fs.unlinkSync(f.link);
+  fs.symlinkSync(other,f.link,'file');
+  assert((await call('plan',f.preview)).status>=400);
+  assert.equal(fs.readlinkSync(f.link),other);
+  fs.unlinkSync(f.link);
+  save(f.link,[]);
+  assert((await call('plan',f.preview)).status>=400);
+  assert.deepEqual(unchanged(f),before);
+ }finally{await server.close();}
+});
+
+test('legacy inference fails closed on conflicting, incomplete or synthetic admin evidence',async t=>{
+ const f=previewFixture(t);
+ const server=await managed(f);
+ try{
+  const eight=legacy(8,1),nine=legacy(9,2),full=legacy(14,3);
+  for(const [item,patch] of [[eight,{status:'ERROR'}],[eight,{releaseTarget:null}],[eight,{releaseTarget:'unknown'}],
+   [eight,{imageUploadTarget:null}],[eight,{releaseCommit:'a'.repeat(40)}],[eight,{stepSummary:[]}],
+   [eight,{logs:eight.logs.slice(0,10)}],[eight,{gitBranch:'origin/master'}],[eight,{id:'fake'}],
+   [eight,{slowestStep:{...eight.slowestStep,key:'admin-source'}}],[eight,{adminReceipt:null}],
+   [nine,{imageTag:'hospital-admin:'+nine.appTag}],[nine,{projectRoot:'C:\\workspace\\other'}],
+   [nine,{completedStepCount:8}],[nine,{dryRun:true}],[nine,{includeStackDeploy:true}],
+   [nine,{stepSummary:nine.stepSummary.toReversed()}],[nine,{releaseCommitShort:'b'.repeat(8)}],
+   [full,{adminFirstInstall:true}],[full,{releaseCommit:'z'.repeat(40)}],[full,{stepCount:9}],
+   [full,{stepSummary:full.stepSummary.slice(0,13)}],[full,{gitCommit:'a'.repeat(40)}],
+   ...[2,10].map(i=>[eight,{logs:eight.logs.with(i,eight.logs[i]+'\n[RUN] admin-deploy')}]),
+   ...[0,1,2,3,4,6,7,9,10,11].map(i=>[eight,{logs:eight.logs.with(i,'[RUN] admin-deploy')}]),
+   ...[{key:'admin-deploy'},{command:nine.stepSummary[7].command+' extra'},{status:'pending'}]
+     .map(patch=>[nine,{stepSummary:nine.stepSummary.with(7,{...nine.stepSummary[7],...patch})}])]){
+   save(f.history,[{...item,...patch}]);
+   const before=unchanged(f);
+   assert((await server.call('plan',f.preview)).status>=400,JSON.stringify(patch));
+   assert.deepEqual(unchanged(f),before);
+  }
+  save(f.history,[eight,eight]);
+  assert((await server.call('plan',f.preview)).status>=400);
+  const target=path.join(f.dir,'other-history.json');
+  save(target,[]);
+  fs.unlinkSync(f.history);
+  fs.symlinkSync(target,f.history,'file');
+  assert((await server.call('plan',f.preview)).status>=400);
+  assert.deepEqual(read(f.state).calls,[]);
+ }finally{await server.close();}
+});
+
+test('separate read-only material cannot cross authorization, candidate or digest domains',async t=>{
+ const f=previewFixture(t);
+ const server=await managed(f);
+ try{
+  const before=unchanged(f);
+  for(const patch of [f.auth,{mode:'production'},{protocol:'admin-environment/v1'},{candidate:f.base},
+    {tree:f.candidate},{image:'hospital-admin:other'},{comparison:f.candidate},{topology:{}},
+    {driverSha256:'d'.repeat(64)},{previous:{}},{firstInstall:false},{noHistory:false},{executionAllowed:true}]){
+   save(f.previewFile,{...f.material,...patch});
+   assert((await server.call('plan',f.preview)).status>=400,JSON.stringify(patch));
+  }
+  fs.unlinkSync(f.previewFile);
+  assert((await server.call('plan',f.preview)).status>=400);
+  assert.deepEqual(unchanged(f),before);
+ }finally{await server.close();}
+ save(f.previewFile,f.material);
+ fs.chmodSync(f.previewFile,0o600);
+ const preview=createPlan(f.root,f.preview,f.env);
+ await assert.rejects(executePlan(f.root,f.preview,f.env),/只读/);
+ f.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION=f.file;
+ assert.throws(()=>createPlan(f.root,f.preview,f.env),/同时配置/);
+ delete f.env.RELEASE_PUBLISHER_ADMIN_PREVIEW;
+ const authorized=await managed(f);
+ try{
+  const before=unchanged(f);
+  assert((await authorized.call('plan',f.preview)).status>=400);
+  const normal=await authorized.call('plan',f.request);
+  assert.equal(normal.status,200);
+  const stripped=preview.adminReadOnlyDigest.split(':')[1];
+  assert.notEqual(stripped,normal.data.adminPreviewDigest);
+  for(const body of [f.preview,preview,{...f.request,adminPreviewDigest:stripped},
+   {...f.request,adminPreviewDigest:preview.adminReadOnlyDigest},
+   {...f.preview,adminPreviewDigest:normal.data.adminPreviewDigest}]){
+   assert((await authorized.call('execute',body)).status>=400);
+  }
+  assert.deepEqual(unchanged(f),before);
+ }finally{await authorized.close();}
+ delete f.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION;
+ const empty=await managed(f);
+ try{
+  const before=unchanged(f);
+  assert((await empty.call('plan',f.preview)).status>=400);
+  assert((await empty.call('execute',{...f.request,adminPreviewDigest:preview.adminReadOnlyDigest.slice(12)})).status>=400);
+  assert.deepEqual(unchanged(f),before);
+ }finally{await empty.close();}
 });

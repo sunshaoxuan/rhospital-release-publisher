@@ -258,3 +258,12 @@ Invoke-RestMethod "$uri/api/recovery" -Method Post -Headers @{'X-Recovery'='v1'}
 3. 另获首装执行批准后，POST /api/execute 按原参数附上本次 adminPreviewDigest。受管进程在安装任务锁内复核，以独占方式创建历史文件名加 .admin-first-install 的持久记录，隔离工作树内复核远端、源码、制品、驱动、授权和历史。通过 GET /api/jobs/{id} 查任务。不得另开命令直跑或并发重发。
 4. 预检和部署分别检查同一既有环境、独立容器、内部网络、同库、共享资源可达、未建新环境、数据库端口不公开、资源端口不公开。逐项对照 adminReceipt 的 preflightTopology 和 deployTopology。核实无旧实例和残留、排他创建、部署身份与健康身份相同。只有正式健康通过且完整历史原子落盘才建立后台基线。中断、持久化失败、撤销或任何不确定结果均保留占用，转人工核实，禁止自动重试或删除占用文件。
 5. 首装和切流分别授权。首次从游戏移除管理功能前，由游戏方在游戏资材中声明后台已接管的验收证据。首装回执本身不授权移除、切流或游戏发布。真实拓扑、环境驱动排他性、权限及路由仍待现场独立核验。
+
+### 无执行权的后台首装预览
+
+先核对[独立协议](design/release-plugin-producer-v1.md)与[样例](design/admin-first-install.example.json)。本批只交付代码，未配置服务、授权或真实材料。
+
+1. 由环境方独立保护只读材料及驱动。RELEASE_PUBLISHER_ADMIN_PREVIEW 仅指向应用之外、无链接的规范文件，限制写权限，Windows 由安装方核对 ACL。该模式不配置 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION。保留原安装历史、任务和占用记录，不清空、不改名、不修改链接。
+2. 仅使用 readOnlyPlan 请求完整 /api/plan。核对响应中 adminReadOnlyPreview 为 true、executionAllowed 和 siteVerified 为 false，核对完整提交、树、镜像、比较祖先、全部输入、拓扑声明和驱动摘要。只读摘要仅供比对，不能用于执行。任何正式操作须另行批准并按正式协议重新预览。
+3. 未显式指定 RELEASE_PUBLISHER_HISTORY_FILE 时，受管版本目录 .service/releases/提交前12位 下的 .release-history.json 必须直接指向本安装根同名普通文件。按 Git 公共目录、分离 HEAD 和工作树反向登记复核。首装检查同时阻断运行目录和安装根的占用。正式首装持久化只在安装根原子写历史，保留运行目录链接。显式指定的历史须是普通文件。
+4. 遇到未知旧记录，先只读核对历史文件 SHA256、原始字段名、类型、步数、动作顺序、计时、镜像和提交对应关系。8 步另核日志第 3、4、11、12 项的分支、短提交及 Git 输出和两条完整命令。将脱敏差异与对应生成器提交交给维护方，不补写目标或时间。遇到链接异常，仅核对链接本身、目标、Git 公共目录和工作树登记。证据不足继续阻断。

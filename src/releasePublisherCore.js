@@ -233,8 +233,122 @@ function checkedBaseline(history,policy){
 const {hash:adminHash} = require('./changeValidationReceipts');
 const firstReservations = new WeakSet();
 
-function firstHistory(env, reservation) {
+// Closed schemas from 30b8ac7 and ae6085d, before ff52cf9 added releaseTarget.
+// Classification is local to the first-install guard. Never edit or re-label the records.
+const legacyFields = 'id createdAt status dryRun appTag imageTag gitBranch gitCommit includeStackDeploy projectRoot dockerTarget sshTarget remoteComposeDir stepCount completedStepCount totalDurationMs slowestStep logs';
+const legacySummaryFields = ' releaseCommit releaseCommitShort releaseCommitDate releaseCommitSubject imageUploadTarget stepSummary';
+const legacyKeys = ('git-status-before-update git-fetch git-update capture-release-commit validate-release-input '+
+  'save-run-config compile-artifact build-image publish-image resolve-ssh-target read-remote-compose '+
+  'update-remote-compose deploy-stack final-runtime-check').split(' ');
+
+const legacyActions = ('local-check local-code local-code local-check local-check local-config build build '+
+  'production local-check remote-check production production remote-check').split(' ');
+
+function exactLegacyFields(value,names) {
+  const keys = names.split(' ');
+  return value && typeof value==='object' && !Array.isArray(value) &&
+    Object.keys(value).length===keys.length && keys.every(k=>Object.hasOwn(value,k));
+}
+
+function legacyEightSteps(item) {
+  const logs = item.logs;
+  const join = '; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ';
+  const done = (index,title)=>logs[index].startsWith('[DONE] '+title+'，用时 ') &&
+    /^(?:\d+ms|(?:\d+m )?\d+s)$/.test(logs[index].slice(('[DONE] '+title+'，用时 ').length));
+  if (logs.length!==12) return false;
+  // Git status and checkout can each arrive as one multiline stdout chunk.
+  // Treat paths only as log text. Never resolve or open them.
+  const [branch,...changes] = logs[2].split('\n');
+  const checkout = logs[10].split('\n');
+  const tracking = checkout.pop();
+  const statusLine = /^(?: M |\?\? )[^\x00-\x1f]+$/;
+  const checkoutLine = /^M\t[^\x00-\x1f]+$/;
+  if (branch!=='## master...origin/master' || !changes.every(line=>statusLine.test(line)) ||
+      !changes.some(line=>line.startsWith('?? ')) || !checkout.length ||
+      changes.filter(line=>line.startsWith(' M ')).length!==checkout.length ||
+      !checkout.every(line=>checkoutLine.test(line)) || tracking!=="Your branch is up to date with 'origin/master'." ||
+      logs[11]!=="Already on 'master'") return false;
+  return item.gitBranch==='master' && item.slowestStep.key==='compile-artifact' &&
+    item.slowestStep.title==='编译应用产物' &&
+    logs[0]==='[START] 检查本地代码状态' &&
+    logs[1]==='[RUN] git status --short --branch'+join+'git rev-parse --short HEAD' &&
+    /^[0-9a-f]{8}$/.test(logs[3]) && done(4,'检查本地代码状态') &&
+    logs[5]==='[START] 获取远端代码' && logs[6]==='[RUN] git fetch --prune origin' &&
+    done(7,'获取远端代码') && logs[8]==='[START] 更新到分支最新提交' &&
+    logs[9]==='[RUN] git checkout master'+join+'git pull --ff-only';
+}
+
+function provenLegacyGame(item) {
+  const count = item.stepCount;
+  if (![8,9,14].includes(count) || !exactLegacyFields(item,legacyFields+(count===8?'':legacySummaryFields)) ||
+      item.status!=='EXECUTED' || item.dryRun!==false || item.includeStackDeploy!==(count===14) ||
+      item.completedStepCount!==count || item.projectRoot!=='C:\\workspace\\hospital-backend' ||
+      typeof item.appTag!=='string' || !/^\d{8}(?:\d{2})?$/.test(item.appTag) ||
+      item.imageTag!=='hospital-backend:'+item.appTag || item.gitCommit!=='latest' ||
+      !['master','origin/master'].includes(item.gitBranch) ||
+      typeof item.createdAt!=='string' || !Number.isFinite(Date.parse(item.createdAt)) ||
+      new Date(item.createdAt).toISOString()!==item.createdAt || item.id!==item.createdAt+'-'+item.appTag ||
+      !exactLegacyFields(item.slowestStep,'key title durationMs') ||
+      !Number.isSafeInteger(item.slowestStep.durationMs) || item.slowestStep.durationMs<0 ||
+      !Number.isSafeInteger(item.totalDurationMs) || item.totalDurationMs<item.slowestStep.durationMs ||
+      ![item.dockerTarget,item.sshTarget,item.remoteComposeDir].every(v=>typeof v==='string') ||
+      !Array.isArray(item.logs) || !item.logs.every(line=>typeof line==='string')) return false;
+  if (count===8) return legacyEightSteps(item);
+  if (!Array.isArray(item.stepSummary) || item.stepSummary.length!==count || !item.stepSummary[0]) return false;
+  const validation = Object.hasOwn(item.stepSummary[0],'validationCommand');
+  const fields = 'key title status durationMs actionType productionAction command validation logs'+
+    (validation?' validationCommand':'');
+  return typeof item.releaseCommit==='string' && /^[0-9a-f]{40}$/.test(item.releaseCommit) &&
+    item.releaseCommitShort===item.releaseCommit.slice(0,8) &&
+    typeof item.releaseCommitDate==='string' && typeof item.releaseCommitSubject==='string' &&
+    typeof item.imageUploadTarget==='string' &&
+    item.stepSummary.every((step,i)=>step && step.key===legacyKeys[i] && step.status==='done' &&
+      exactLegacyFields(step,fields) && step.actionType===legacyActions[i] &&
+      step.productionAction===(step.actionType==='production') &&
+      Number.isSafeInteger(step.durationMs) && step.durationMs>=0 && step.durationMs<=item.slowestStep.durationMs &&
+      Array.isArray(step.logs) && step.logs.length<=8 && step.logs.every(line=>typeof line==='string') &&
+      [step.title,step.command,step.validation,...(validation?[step.validationCommand]:[])]
+        .every(v=>typeof v==='string' && !/hospital-admin|admin-(?:source|deploy|health)/i.test(v))) &&
+    item.stepSummary.some(step=>step.key===item.slowestStep.key && step.title===item.slowestStep.title &&
+      step.durationMs===item.slowestStep.durationMs) &&
+    item.stepSummary.reduce((total,step)=>total+step.durationMs,0)===item.totalDurationMs &&
+    item.stepSummary[7].command==='docker build -f Dockerfile --build-arg APP_TAG='+item.appTag+' -t '+item.imageTag+' .';
+}
+
+// update-publisher.ps1 links the detached service checkout directly to the installation root.
+function firstHistoryFile(env) {
   const file = historyFile(env);
+  const local = fs.lstatSync(file,{throwIfNoEntry:false});
+  const runtime = path.dirname(file);
+  const releaseLayout = path.basename(path.dirname(runtime))==='releases' &&
+    path.basename(path.dirname(path.dirname(runtime)))==='.service';
+  if (env.RELEASE_PUBLISHER_HISTORY_FILE || !local?.isSymbolicLink()) {
+    if (releaseLayout) throw Error('后台首装受管运行目录缺少规范历史链接');
+    if (!local?.isFile()) throw Error('后台首装历史缺失、链接不受管或不可读');
+    return file;
+  }
+  const {text} = require('./changeValidationGit');
+  const common = fs.realpathSync(text(runtime,'rev-parse','--path-format=absolute','--git-common-dir'));
+  const home = path.dirname(common);
+  const head = text(runtime,'rev-parse','HEAD');
+  const expected = path.join(home,'.service','releases',head.slice(0,12));
+  const target = path.join(home,DEFAULT_HISTORY_FILE);
+  const link = fs.readlinkSync(file);
+  const gitDir = fs.realpathSync(text(runtime,'rev-parse','--absolute-git-dir'));
+  if (path.basename(common)!=='.git' || path.relative(expected,runtime) ||
+      path.relative(expected,fs.realpathSync(runtime)) || path.dirname(gitDir)!==path.join(common,'worktrees') ||
+      path.relative(path.join(runtime,'.git'),fs.readFileSync(path.join(gitDir,'gitdir'),'utf8').trim()) ||
+      fs.readFileSync(path.join(gitDir,'HEAD'),'utf8').trim()!==head ||
+      !path.isAbsolute(link) || path.normalize(link)!==link || path.relative(target,link) ||
+      !fs.lstatSync(target,{throwIfNoEntry:false})?.isFile() || path.relative(target,fs.realpathSync(file)))
+    throw Error('后台首装历史链接与本安装身份不符');
+  if (fs.lstatSync(file+'.admin-first-install',{throwIfNoEntry:false}))
+    throw Error('运行目录存在后台首装占用，须人工复核');
+  return target;
+}
+
+function firstHistory(env, reservation) {
+  const file = firstHistoryFile(env);
   const marker = file+'.admin-first-install';
   if (reservation) {
     if (!firstReservations.has(reservation) || !fs.lstatSync(marker).isFile() ||
@@ -243,12 +357,13 @@ function firstHistory(env, reservation) {
   } else if (fs.lstatSync(marker,{throwIfNoEntry:false})) {
     throw Error('后台首装已占用或已完成，须人工复核');
   }
-  if (!fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()) throw Error('后台首装历史缺失或不可读');
   const entries = JSON.parse(fs.readFileSync(file,'utf8'));
   const ids = new Set();
   if (!Array.isArray(entries)) throw Error('首装历史必须是数组');
   for (const item of entries) {
-    if (!item || !['admin','game','forum'].includes(item.releaseTarget) ||
+    if (item && !Object.hasOwn(item,'releaseTarget') && !provenLegacyGame(item))
+      throw Error('旧历史归属无法确证，请只读核对原生字段、命令和步骤证据');
+    if (!item || (Object.hasOwn(item,'releaseTarget') && !['admin','game','forum'].includes(item.releaseTarget)) ||
         typeof item.dryRun !== 'boolean' || typeof item.status !== 'string' || !item.status ||
         item.id === 'history-read-error' || (item.id && ids.has(item.id)) ||
         (item.releaseTarget!=='admin' && item.adminReceipt != null) ||
@@ -271,22 +386,23 @@ function writeExclusive(file,contents) {
 // Called under the installation job lock, before registering or starting the job.
 // A crash or a failed history write must never reopen the first-install path.
 function reserveAdminFirst(projectRoot,request,env,jobId,checkOwner) {
+  adminRelease.validateFirstRequest(request);
   checkOwner();
   const plan = createAdminPlan(projectRoot,request,env);
   if (!plan.adminFirstInstall || request.adminPreviewDigest !== plan.adminPreviewDigest)
     throw Error('首装预览缺失或已漂移');
   const record = JSON.stringify({jobId,preview:plan.adminPreviewDigest,nonce:crypto.randomUUID()});
-  writeExclusive(historyFile(env)+'.admin-first-install',record);
+  writeExclusive(firstHistoryFile(env)+'.admin-first-install',record);
   const reservation = Object.freeze({record,checkOwner});
   firstReservations.add(reservation);
   return reservation;
 }
 
-function createAdminPlan(projectRoot, request, env, reservation) {
+function createAdminPlan(projectRoot, request, env, reservation,allowReadOnly=false) {
   assertNoReleaseTargetOverrides(request);
   const history = request.adminFirstInstall ? firstHistory(env,reservation) : readReleaseHistoryAll(projectRoot,env);
   const commit = remoteMaster(projectRoot);
-  const {analysis,auth} = adminRelease.bind(projectRoot,env,request,history,commit);
+  const {analysis,auth} = adminRelease.bind(projectRoot,env,request,history,commit,allowReadOnly);
   const data = adminRelease.admit(projectRoot,analysis);
   const appTag = validateTag(request.appTag);
   if (request.includeStackDeploy !== true || (request.adminRehearsal && !request.dryRun))
@@ -298,10 +414,19 @@ function createAdminPlan(projectRoot, request, env, reservation) {
       Boolean(data.migrations.length) !== ['schema-change','data-change'].includes(assessment.databaseImpact))
     throw Error('admin 影响评估必须精确匹配后台步骤、插件单元和迁移');
   adminRelease.checkMigrations(data.migrations,history,auth.mode);
-  const config = {...readReleaseConfig(projectRoot,'admin'),appTag,releaseImpactAssessment:assessment,
-    admin:{...data,authorizationDigest:adminHash(auth)}};
   if (request.adminFirstInstall && assessment.databaseImpact !== 'none')
     throw Error('正式首装禁止数据库变更');
+  if (request.adminReadOnlyPreview===true) {
+    const evidence = {protocol:'admin-readonly-plan/v1',releaseTarget:'admin',adminFirstInstall:true,
+      adminReadOnlyPreview:true,executionAllowed:false,siteVerified:false,baseline:null,
+      gitCommit:commit,tree:data.tree,appTag,imageTag:auth.image,comparison:auth.comparison,
+      topology:auth.topology,driverSha256:auth.driverSha256,assessment,unitIds:data.unitIds,
+      changedPaths:analysis.targets.admin.changedPaths,steps:data.spec.steps};
+    return {...evidence,adminReadOnlyDigest:'readonly-v1:'+adminHash({domain:'admin-readonly-plan/v1',
+      evidence,history,material:auth,manifest:data.manifestDigest,execution:data.executionDigest})};
+  }
+  const config = {...readReleaseConfig(projectRoot,'admin'),appTag,releaseImpactAssessment:assessment,
+    admin:{...data,authorizationDigest:adminHash(auth)}};
   const first = request.adminFirstInstall ? {adminFirstInstall:true,
     adminPreviewDigest:adminHash({admin:config.admin,history,commit,appTag,assessment})} : {};
   return {...first,releaseTarget:'admin',releaseTargetLabel:config.releaseTargetLabel,appTag,imageTag:config.imageName+':'+appTag,
@@ -311,8 +436,9 @@ function createAdminPlan(projectRoot, request, env, reservation) {
 }
 
 function createPlan(projectRoot, request, env = process.env, phase='preview') {
-  adminRelease.validateFirstRequest(request);
-  if (validateReleaseTarget(request.releaseTarget) === 'admin') return createAdminPlan(projectRoot,request,env);
+  adminRelease.validateFirstRequest(request,phase==='preview');
+  if (validateReleaseTarget(request.releaseTarget) === 'admin')
+    return createAdminPlan(projectRoot,request,env,undefined,phase==='preview');
   if((request.releaseTarget||'game')==='forum') return createBoundPlan(projectRoot,request,env);
   if (request.dryRun === false && !/^[0-9a-f]{40}$/.test(request.gitCommit))
     throw Error('正式执行请指定预览中的完整 master 提交');
@@ -1667,7 +1793,7 @@ async function executePlan(projectRoot, request, env = process.env, options = {}
           options.signal?.throwIfAborted();
           adminRelease.latest([entry]);
         }
-        const file = historyFile(env);
+        const file = firstHistoryFile(env);
         const records = [entry,...firstHistory(env,reservation)];
         const tmp = file+'.'+crypto.randomUUID()+'.tmp';
         writeExclusive(tmp,JSON.stringify(records,null,2)+'\n');
