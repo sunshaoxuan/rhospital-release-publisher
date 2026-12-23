@@ -1,3 +1,6 @@
+// Consume the runner pin before Git, diagnostics or any target can inherit it.
+const installPin = process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN;
+delete process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN;
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -74,6 +77,20 @@ if (!Object.keys(process.env).some(key => key.startsWith('RELEASE_PUBLISHER_JEV_
 const jobStorePath = path.resolve(process.env.RELEASE_PUBLISHER_JOBS_FILE || path.join(__dirname, '.release-jobs.json'));
 const {installationOperationLock, acquireOperationLock, assertNoPublisherUpdate} = require('./src/publisherOperationLock');
 const publisherOperationLock = installationOperationLock(publisherRepositoryRoot);
+const adminRelease = require('./src/adminRelease');
+function boundInstallEnvironment() {
+  if (installPin===undefined) return null;
+  const serviceDir = path.dirname(publisherOperationLock);
+  const expected = path.join(serviceDir,'releases',publisherRuntimeVersion.commit.slice(0,12));
+  if (port!==8787 || path.relative(expected,__dirname) || path.relative(expected,fs.realpathSync(__dirname)) ||
+      require('./src/changeValidationGit').text(__dirname,'rev-parse','--abbrev-ref','HEAD')!=='HEAD')
+    throw Error('正式首装绑定仅限受管 8787 分离版本');
+  return adminRelease.installEnvironment(process.env,serviceDir,installPin);
+}
+const installEnv = boundInstallEnvironment();
+function requestEnvironment(body) {
+  return installEnv && body.releaseTarget==='admin' && body.adminFirstInstall===true ? installEnv : process.env;
+}
 let adminJobStoreUncertain = false;
 let persistJobsTimer = null;
 let publisherRestartTimer = null;
@@ -259,7 +276,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res,200,preview);
       }
       assertPublisherActionReady();
-      const plan=createPlan(projectRoot,prepareReleaseRequest(body,false));
+      const plan=createPlan(projectRoot,prepareReleaseRequest(body,false),requestEnvironment(body));
       if(requestUrl.searchParams.get('view')==='summary')return sendJson(res,200,previewStore.put(plan));
       if(requestUrl.searchParams.has('view'))throw new Error('无效的计划查看范围');
       return sendJson(res,200,plan);
@@ -272,6 +289,10 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/execute' && req.method === 'POST') {
       const body = await readBody(req);
       assertPublisherActionReady();
+      if (installEnv && body.adminFirstInstall===true) {
+        if (req.url!=='/api/execute') throw Error('受管首装必须使用完整执行入口');
+        adminRelease.assertInstallCaller(req,body,installEnv);
+      }
       const view=requestUrl.searchParams.get('view');if(view&&view!=='summary')throw new Error('无效的执行查看范围');
       const job = createExecutionJob(prepareReleaseRequest(body, true));
       return sendJson(res, 202,view==='summary'?projectJob(job,{revision:++consoleViewRevision}):job);
@@ -471,7 +492,7 @@ function prepareReleaseRequest(body, enforceChangedTarget) {
     throw Error('当前后台仅允许独立只读预览');
   if (body.adminFirstInstall) {
     assertFirstJobsClear();
-    if (enforceChangedTarget && !process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)
+    if (enforceChangedTarget && !installEnv && !process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)
       throw Error('缺少独立的后台正式执行授权');
     if (enforceChangedTarget && (typeof body.adminPreviewDigest!=='string' ||
         !/^[a-f0-9]{64}$/.test(body.adminPreviewDigest))) throw Error('需要正式首装预览摘要');
@@ -511,7 +532,7 @@ function createExecutionJob(body) {
   let reservation;
   if (body.adminFirstInstall) {
     assertFirstJobsClear();
-    reservation = reserveAdminFirst(projectRoot,body,process.env,id,()=>{
+    reservation = reserveAdminFirst(projectRoot,body,requestEnvironment(body),id,()=>{
       const owner = JSON.parse(fs.readFileSync(path.join(publisherOperationLock,'owner.json'),'utf8'));
       if (owner.token!==lease.owner.token || owner.kind!=='job' || owner.pid!==process.pid)
         throw Error('后台任务锁归属漂移');
@@ -570,7 +591,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       job.updatedAt = new Date().toISOString();
       return;
     }
-    const result = await executePlan(executionRoot, body, process.env, {
+    const result = await executePlan(executionRoot, body, body.adminFirstInstall ? requestEnvironment(body) : process.env, {
       adminReservation:reservation,
       signal: controller.signal,
       onProgress(progress) {

@@ -265,3 +265,26 @@ admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollb
 仅在首装检查中，对完全没有 releaseTarget 键的记录核对历史生成器。7329fbf 引入历史，30b8ac7 增加计时，ae6085d 增加提交和逐步摘要，ff52cf9 引入多目标。只接受对应封闭结构，原对象保留在原数组位置，不加目标、不改写、不删除、不建立基线。不能按日期、版本或记录数量放行。
 
 共同证据包括 EXECUTED、dryRun 为 false、规范创建时间与版本组成的 id、8 或 10 位数字版本、精确镜像 hospital-backend 加冒号和版本、C:\workspace\hospital-backend、完整步数与部署开关、原生时间和来源字段。8 步只认 master 最新提交、无部署、最慢步骤为编译应用产物、原生 12 条日志含状态、短提交、获取和更新命令及匹配的 Git 输出。9 步无部署，14 步追加 SSH、编排、部署和运行核对。两者均需完整提交、匹配的 8 位短提交、全部 done、步骤顺序、动作类型、耗时及精确 Docker 构建命令一致。未知格式或冲突停止，不推定为游戏。原生结构识别不能代替受保护历史的来源和完整性管理。
+
+### 受管正式首装绑定与独立拓扑范围（默认关闭）
+
+仅供离线核对。[合成样例](admin-first-install.example.json)中 installBinding 是安装根 .service/admin-first-install-8787.json 的完整结构，installTopologyV2 只表示可选 topology 对象。示例值不授予权限。不得提交实际材料。
+
+绑定文件只接受 authorizationFile 和 authorizationSha256。前者为受保护的规范外部绝对路径，后者为授权文件原始字节的 64 位小写十六进制 SHA256。授权仍为 admin-environment/v1，必须明确 production、admin、firstInstall 和 noHistory 为 true，previous 和 migrationOwner 为 null。沿用原双重候选核对、全量输入、database 为 none、migrations 为空数组、排他创建、健康及撤销要求。此绑定不能用于演练、只读、升级、其他目标或授权路径覆盖。
+
+原 topology 为不含 scope 的封闭八项，含 databasePortsPrivate 为 true。原有预览、夹具和非绑定入口只接受原契约。仅独立受管正式首装的已固定授权可显式将整个 topology 替换为以下封闭对象。禁止自动选择、降级、字段混搭、值未知或把未通过的旧全机端口检查记为通过。
+
+| 字段 | 要求 |
+| --- | --- |
+| scope | 精确为 admin-install/v2 |
+| sameExistingEnvironment、separateContainers、internalNetwork、sameDatabase、requiredResourcesReachable、noNewEnvironment、resourcePortsPrivate | 保留原七项含义，逐项为 true |
+| databasePortsUnchangedAndPrivatePath | 后台仅经既有私网路径访问数据库，安装未新增数据库端口发布。必须为 true，不能据此证明全机数据库端口私有 |
+| authenticatedSameDatabase | 在目标网络通过认证确认是游戏同一数据库，必须为 true |
+| hostNetworkUnchanged、accessControlsUnchanged | 主机网络、访问控制均未修改，逐项为 true |
+| beforeSha256、afterSha256 | 同口径安装前后快照各自的 64 位小写十六进制 SHA256，必须相等且匹配批准值 |
+
+授权预先固定既有状态摘要和预期不变的结果摘要。环境方定义并保留稳定排序、无时间戳或凭据的快照，包含既有数据库身份与私网访问路径、数据库对外发布映射、主机网络及访问控制。驱动每次独立采集，不得复述请求。admin-action/v1 预检在只读核验前后分别采样；部署在互斥区内创建前复核，创建后再次采集并独立验证认证和同库。公网、身份不明、缺证或任何变化均阻断，不允许修改旧环境、主机网络、端口或访问控制来满足声明。发布器不新增现场网络探测。
+
+请求和两步 evidence 仍使用 topology。发布器逐项比对完整授权和回执，deploymentId、健康与撤销门禁不变。受管历史 adminReceipt 保留 installationDigest（授权文件原始摘要）、authorizedTopology、preflightTopology 和 deployTopology，成功基线校验再次比对。两个版本均不得从一项通过推定另一项通过。
+
+受管正式首装的独立授权顶层另须包含 expiresAt，格式为 UTC YYYY-MM-DDTHH:mm:ss.sssZ，纳入原始文件摘要。示例 installAuthorizationFields 仅展示新增字段，示例时间已过期。绑定仍仅有两个字段。Node 启动、计划、执行及每次授权复核均须早于到期时间，部署调用前再次检查。到期不续期、不自动重发，已发出的动作不会被强行中断，写入后复核失效时保留占用并人工复核。授权窗口须覆盖健康、回滚及登记。未绑定的 v1 授权不增字段。

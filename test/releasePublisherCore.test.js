@@ -3423,6 +3423,7 @@ test('8787 runner binds only a protected read-only file in its own detached rele
     $ErrorActionPreference = 'Stop'
     function node {
       if ($env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION) { throw 'Unexpected authorization' }
+      if ([string]$env:RELEASE_PUBLISHER_ADMIN_INSTALL_PIN -cne [string]$env:EXPECTED_PIN) { throw 'Wrong pin' }
       if ([string]$env:RELEASE_PUBLISHER_ADMIN_PREVIEW -cne [string]$env:EXPECTED_FILE) { throw 'Wrong preview binding' }
       throw 'CapturedChild'
     }
@@ -3457,6 +3458,30 @@ test('8787 runner binds only a protected read-only file in its own detached rele
   fs.writeFileSync(binding,JSON.stringify({previewFile:path.join(runtime,runner)}));
   run({error:/must be external/});
   fs.writeFileSync(binding,json);
+  const install=path.join(service,'admin-first-install-8787.json');
+  const authorizationFile=path.join(service,'fixture-auth.json'),driver=path.join(service,'driver.cjs');
+  const digest=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  fs.writeFileSync(driver,'throw Error("must never start")',{mode:0o600});
+  const auth={protocol:'admin-environment/v1',mode:'production',target:'admin',firstInstall:true,
+    noHistory:true,previous:null,migrationOwner:null,driver,driverSha256:digest(driver)};
+  const writeInstall=(overrides={})=>fs.writeFileSync(install,JSON.stringify({
+   authorizationFile,authorizationSha256:digest(authorizationFile),...overrides}),{mode:0o600});
+  fs.writeFileSync(authorizationFile,JSON.stringify(auth),{mode:0o600});
+  writeInstall();
+  run({error:/Conflicting admin bindings/});
+  fs.unlinkSync(binding);
+  run({port:8788});
+  run({conflict:{EXPECTED_PIN:digest(install)}});
+  run({conflict:{RELEASE_PUBLISHER_ADMIN_AUTHORIZATION:'fixture'},error:/Conflicting admin/});
+  writeInstall({extra:'invalid'});
+  run({error:/Expected only/});
+  writeInstall({authorizationSha256:'0'.repeat(64)});
+  run({error:/digest mismatch/});
+  fs.writeFileSync(authorizationFile,JSON.stringify({...auth,mode:'fixture'}));
+  writeInstall();
+  run({error:/Expected production/});
+  fs.unlinkSync(install);
+  fs.writeFileSync(binding,json,{mode:0o600});
   git('-C',runtime,'checkout','-qb','fixture-branch');
   run({error:/installed detached release/});
   assert.equal(fs.readFileSync(binding,'utf8'),json);
