@@ -84,9 +84,12 @@ process.stdout.write(JSON.stringify({status:result.status,signal:result.signal,e
 async function executePluginCandidate(repositoryRoot,options={}) {
   const {target,manifestPath,phase='source',signal,write=()=>{},environment,contextOptions={},requireReceipts=['push','remote'].includes(phase)}=options;
   const identity=candidateIdentity(repositoryRoot,{...options,phase});
+  let firstUnits;
   if (target === 'admin') {
     const scope = require('./adminRelease').candidatePaths(repositoryRoot,identity.commit,identity.baseline,manifestPath);
     identity.changedPaths = scope.selected;
+    if (scope.spec.firstInstall && !scope.spec.fixture)
+      firstUnits = scope.plugin.units.map(u=>u.id).sort();
   }
   const common=text(repositoryRoot,'rev-parse','--path-format=absolute','--git-common-dir');
   const parent=options.workspaceRoot||path.join(common,'release-plugin-work');fs.mkdirSync(parent,{recursive:true});
@@ -97,6 +100,8 @@ async function executePluginCandidate(repositoryRoot,options={}) {
   try {
     plan=loadReleasePlugin({repositoryRoot,candidateCommit:identity.commit,baselineCommit:identity.baseline,manifestPath,target,
       changedPaths:identity.changedPaths,workspaceRoot:workspace});
+    if (firstUnits && hash(plan.units.map(u=>u.id).sort()) !== hash(firstUnits))
+      fail('ADMIN_FIRST_SOURCE_INCOMPLETE');
     const context=createReleaseContext(hostContextOptions(plan,{...contextOptions,artifactRoot:artifacts,
       dependencyRoot:options.dependencyRoot||contextOptions.dependencyRoot||path.join(repositoryRoot,'node_modules'),
       environment:{...environment,...contextOptions.environment},dockerConfigRoot:dockerConfig}));

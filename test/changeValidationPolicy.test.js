@@ -78,14 +78,14 @@ test('public-only changes select console consumers without rerunning backend saf
  }
  const backend=planChanges('publisher',['test/releasePublisherCore.test.js']).checks[0];
  assert.equal(backend.key,'publisher-plan');assert(!backend.inputs.includes('public/app.js'));
- assert.deepEqual(keys(['server.js']),['publisher-console','publisher-plan']);
+ assert.deepEqual(keys(['server.js']),['publisher-admin','publisher-console','publisher-plan']);
 });
 
 test('formal Source integration has its own unchanged consumer scope',()=>{
  assert.deepEqual(keys(['test/fullGateScope.test.js']),['publisher-source']);
  assert.deepEqual(keys(['test/releaseWorktree.test.js']),['publisher-plugin']);
  assert.deepEqual(keys(['test/releasePublisherCore.test.js']),['publisher-plan']);
- assert.deepEqual(keys(['server.js']),['publisher-console','publisher-plan']);
+ assert.deepEqual(keys(['server.js']),['publisher-admin','publisher-console','publisher-plan']);
  const checks=planChanges('publisher',['src/releasePublisherCore.js']).checks;
  assert.deepEqual(checks.map(check=>check.key),['publisher-admin','publisher-console','publisher-recovery','publisher-plan','publisher-source']);
  assert(checks.find(check=>check.key==='publisher-source').tests.includes('test/fullGateScope.test.js'));
@@ -114,7 +114,7 @@ test('admin owns its fixtures once and does not consume game evidence',()=>{
  const checks=planChanges('publisher',[...files,...files]).checks;
  assert.deepEqual(checks.map(c=>c.key),['publisher-admin']);
  assert.deepEqual(checks[0].tests,[files[0]]);
- for(const file of [...files,'src/adminRelease.js','src/releasePluginCandidate.js'])assert(checks[0].inputs.includes(file));
+ for(const file of [...files,'server.js','src/releaseJobStore.js','src/releaseConsoleView.js','src/releaseOutcomeStatus.js','docs/design/admin-first-install.example.json','src/adminRelease.js','src/releasePluginCandidate.js'])assert(checks[0].inputs.includes(file));
  assert(!checks[0].inputs.some(f=>f.startsWith('docs/evidence/')));
  assert.deepEqual(keys(['src/adminRelease.js']),['publisher-admin','publisher-plugin','publisher-source']);
 });

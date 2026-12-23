@@ -217,7 +217,7 @@ stage 和隔离演练使用相同传输实现。SSH 逐端读取历史对象完�
 
 执行声明采用闭合字段，version 为 1。scope 的 owned、shared、other 均含 paths 精确路径和 prefixes 目录前缀。路径必须唯一归属，未映射或冲突时报错并指明文件，重命名两端分别检查。other 只表示本目标忽略。owned 和 shared 的在树文件须全部进入 Source 单元 inputs，包含打包入口、依赖、检查文件与两份声明。每个变化通过 coverage 映射，插件清单变更沿用 v1 元数据选择。影响评估文件本身不计入 coveredRuntimePaths。示例将该文件映射给检查单元，实际接入时可沿用文档静态检查。后台当前仅支持 source 单元。现场核验由 runtime 的 service、image、port、health、status 和 assets 声明。业务验证如需要额外现场协议须先扩展后接入。
 
-首次显式声明 firstInstall 和 fixture 均为 true，baseline 为 null，rollback 为 remove-new-admin-on-health-failure。发布器核对无后台正式历史、环境 noHistory 为 true、previous 为 null、独立授权比较提交为候选祖先。首次按完整目标输入和本次归属变化取并集，全部进入覆盖评估和选择。无历史正式首发继续阻断，不允许以游戏、演练或手填记录补基线。后续 firstInstall 为 false，baseline 写 last-admin-success 或上一成功完整提交。环境必须锁定同一后台提交、旧镜像名及 ID。失败策略可显式选 stop 或 previous-admin-on-health-failure。历史中断或待恢复需要人工核实。
+隔离首次演练显式声明 firstInstall 和 fixture 均为 true，baseline 为 null，rollback 为 remove-new-admin-on-health-failure。发布器核对无后台正式历史、环境 noHistory 为 true、previous 为 null、独立授权比较提交为候选祖先。首次按完整目标输入和本次归属变化取并集，全部进入覆盖评估和选择。未获独立正式首装授权时继续阻断，不允许以游戏、演练或手填记录补基线。后续 firstInstall 为 false，baseline 写 last-admin-success 或上一成功完整提交。环境必须锁定同一后台提交、旧镜像名及 ID。失败策略可显式选 stop 或 previous-admin-on-health-failure。历史中断或待恢复需要人工核实。
 
 steps 顺序见模板，requiredChecks 精确包含这些步骤及入选 Source 单元，逐项说明理由。回滚是条件分支。无迁移时 database 为 none。有迁移时仅允许后续版本，脚本在 owned 范围且为本次变更，插件 migrations 按执行顺序列出，database 为 exclusive-ledger-forward-only，在 admin-preflight 后插入 admin-migrate 并登记影响评估。共享库脚本仅交给一个目标，另一目标不得再声明执行，环境须确认唯一执行者和共享账本。禁止恢复共享库快照。未落实跨目标互斥前不得授权迁移。
 
@@ -228,3 +228,25 @@ steps 顺序见模板，requiredChecks 精确包含这些步骤及入选 Source 
 游戏提交在 release/publisher/game-policy.json 的 catalog.imagePaths 声明实际装配。旧数组使用平铺路径。新布局必须使用[闭合对象示例](game-image-paths.example.json)，按[应用发布策略和兼容矩阵](application-release-policy-v1.md#镜像归档与兼容矩阵)声明 top、nested、absent 和 classSource。保留 application-release-policy/v1 和原 validate-game-image 步骤。
 
 独立游戏装配由游戏方确认实际产物。将 ForumSsoController 和 ForumSsoDatabaseUpgradeService 列在 top，将 CatalogDatabaseUpgradeService 和 ForumProvisioningService 按实际相对路径列在共享库 entries。classSource 与 Catalog 所在的 jar 选择器一致。独立装配的后台控制器和模板逐项列在 absent，不能沿用平铺策略中与之冲突的必需项。发布器按候选读取，不根据仓库结构或装配名称推断归属。
+
+
+### admin 正式首装扩展
+
+[离线请求、执行声明、环境授权和动作回执样例](admin-first-install.example.json)使用虚构身份。应用沿用 v1，firstInstall 为 true，baseline 为 null，fixture 为 false，database 为 none，插件 migrations 为空数组，rollback 固定为 remove-new-admin-on-health-failure。影响声明 databaseImpact 为 none。独立授权 comparison 必须是候选严格祖先，只参与归属比较。生产基线保持 null。覆盖全部 owned、shared 和插件输入，叠加实际归属变化，预览和 Source 重算必须选中全部后台单元。不得继承游戏或演练版本。
+
+仅正式首装扩展 admin-environment/v1，增加 firstInstall 为 true、tree 为完整 Git 树、image 为 hospital-admin 加冒号和授权 tag、topology 为下表的封闭对象。mode 为 production，noHistory 为 true，previous 与 migrationOwner 均为 null。candidate 必须精确等于远端 master，runtime 同执行声明。driver 和授权由安装环境独立保护，校验 driverSha256。镜像构建绑定本次制品 SHA256 和授权镜像名，后续使用实际不可变 imageId。
+
+仅正式首装的 admin-action/v1 请求增加 firstInstall 为 true 和 topology。admin-preflight 在原有 evidence 上增加 instanceAbsent、residueAbsent，均必须为 true，previous 必须为 null。admin-deploy 在环境互斥区内重新探测实例、残留、镜像及以下八项，全部通过才可原子排他创建，禁止替换或复用已有实例。其 evidence 增加 exclusiveCreated 为 true，deploymentId 精确等于该动作 requestId。两步 evidence 都必须独立提供 topology，字段值逐一为布尔 true。缺失、额外或不符均阻断。驱动须根据受保护的现场事实采集，禁止照抄请求。
+
+| topology 字段 | 必须核实的现场事实 |
+| --- | --- |
+| sameExistingEnvironment | 后台与游戏使用同一既有环境 |
+| separateContainers | 后台独立容器，不替换或改写游戏容器 |
+| internalNetwork | 通过内部网络访问数据库和内部资源 |
+| sameDatabase | 连接游戏正在使用的同一数据库 |
+| requiredResourcesReachable | 从目标网络可访问所需共享资源 |
+| noNewEnvironment | 未新建整套环境 |
+| databasePortsPrivate | 不公开数据库端口 |
+| resourcePortsPrivate | 不公开内部资源端口 |
+
+admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollback 沿用该 ID 和 removeNew 为 true。驱动撤销前须原子核实本次创建归属和镜像，仅允许移除该新增实例，回执确认 absent 为 true。只有完整 PASS 信封中服务、镜像、端口、路径和部署身份全部匹配且 HTTP 状态明确为 400 至 599 才按声明撤销。PASS 表示完成探测，健康通过另需命中声明的成功状态。超时、中断、取消、错配、状态不明均停止人工复核。样例中撤销回执属于独立的 503 分支，不能接在成功路径后执行。
