@@ -542,3 +542,52 @@ test('managed pin never grants an upgrade, rehearsal or fallback and detects rep
  assert.throws(()=>createPlan(f.root,f.request,pinned),/绑定/);
  assert.deepEqual(read(f.state).calls,[]);
 });
+
+function successfulAdmin(id,jar){
+ const image='hospital-admin:prior',commit='1'.repeat(40);
+ return {releaseTarget:'admin',dryRun:false,status:'EXECUTED',includeStackDeploy:true,
+  releaseCommit:commit,appTag:'prior',imageTag:image,completedStepKeys:['admin-health'],
+  adminReceipt:{protocol:'admin-release/v1',target:'admin',mode:'production',commit,tree:'2'.repeat(40),
+   image,imageId:'sha256:'+id,jarSha256:jar,healthy:true}};
+}
+test('admin image consistency scans beyond the baseline and before history retention',t=>{
+ const {appendReleaseHistory}=require('../src/releasePublisherCore');
+ const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
+ const head=successfulAdmin(c,c),old=successfulAdmin(a,a),conflict=successfulAdmin(a,b);
+ const history=[head,old,structuredClone(old),successfulAdmin(b,a)];
+ assert.equal(admin.latest(history),head);
+ assert.throws(()=>admin.latest([...history,conflict]),/jarSha256/);
+ for(const change of [{dryRun:true},{status:'ERROR'},{status:'ROLLED_BACK'},{releaseTarget:'game'},
+    {releaseTarget:'forum'},{adminReceipt:{...conflict.adminReceipt,mode:'fixture'}}]){
+  assert.equal(admin.latest([...history,{...conflict,...change}]),head);
+ }
+ for(const status of ['RECOVERY_REQUIRED','INTERRUPTED']){
+  assert.throws(()=>admin.latest([{...head,status},...history]),/待复核/);
+ }
+ const f=setup(t,{established:true});
+ save(f.history,[...history,conflict]);
+ const original=fs.readFileSync(f.history);
+ assert.throws(()=>f.plan(),/jarSha256/);
+ assert.deepEqual(fs.readFileSync(f.history),original);
+ save(f.history,history);
+ assert.throws(()=>appendReleaseHistory(f.root,conflict,f.env,1),/jarSha256/);
+ assert.deepEqual(read(f.history),history);
+ appendReleaseHistory(f.root,structuredClone(old),f.env);
+ assert.equal(read(f.history).length,history.length+1);
+});
+
+for(const point of ['image','deploy','success'])test('admin candidate image conflict at '+point,async t=>{
+ const f=formal(t);
+ const plan=f.plan(),jar=hash('fixture:'+f.candidate);
+ const prior=successfulAdmin(jar,jar),head=successfulAdmin('b'.repeat(64),'c'.repeat(64));
+ const conflicting=successfulAdmin(jar,'a'.repeat(64));
+ let snapshot=[head,point==='image'?conflicting:prior];
+ const result=await admin.execute(f.root,plan,f.env,{onProgress(event){
+  if((point==='deploy' && event.currentStepKey==='admin-deploy') ||
+     (point==='success' && event.completedStepKeys.includes('admin-health')))snapshot=[head,conflicting];
+ }},()=>{},()=>snapshot);
+ assert.match(result.logs.join(' '),/jarSha256/);
+ assert.equal(result.status,point==='success'?'RECOVERY_REQUIRED':'ERROR');
+ assert.deepEqual(read(f.state).calls,admin.fixed.slice(1,point==='image'?3:point==='deploy'?4:6));
+ assert.deepEqual(read(f.history),[]);
+});

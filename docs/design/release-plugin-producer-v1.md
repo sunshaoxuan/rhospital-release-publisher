@@ -288,3 +288,7 @@ admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollb
 请求和两步 evidence 仍使用 topology。发布器逐项比对完整授权和回执，deploymentId、健康与撤销门禁不变。受管历史 adminReceipt 保留 installationDigest（授权文件原始摘要）、authorizedTopology、preflightTopology 和 deployTopology，成功基线校验再次比对。两个版本均不得从一项通过推定另一项通过。
 
 受管正式首装的独立授权顶层另须包含 expiresAt，格式为 UTC YYYY-MM-DDTHH:mm:ss.sssZ，纳入原始文件摘要。示例 installAuthorizationFields 仅展示新增字段，示例时间已过期。绑定仍仅有两个字段。Node 启动、计划、执行及每次授权复核均须早于到期时间，部署调用前再次检查。到期不续期、不自动重发，已发出的动作不会被强行中断，写入后复核失效时保留占用并人工复核。授权窗口须覆盖健康、回滚及登记。未绑定的 v1 授权不增字段。
+
+### 后台正式镜像回执一致性
+
+同一不可变 imageId 的 jarSha256 必须一致。发布器对当前保留的全部后台正式成功回执建立对应关系，包括早于最新基线的记录。只计入 admin、dryRun 为 false、EXECUTED、完整部署及健康成功的 production 后台回执。不同镜像 ID 独立核对，同 ID 同摘要可重复，版本号等原门禁仍有效。未决记录继续按原规则阻断。无新增协议字段或驱动动作。

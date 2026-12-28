@@ -1792,7 +1792,9 @@ async function executePlan(projectRoot, request, env = process.env, options = {}
           runGit(projectRoot,['rev-parse','HEAD']).trim() !== plan.gitCommit)
         throw Error('admin 写入前候选或环境授权漂移');
     };
-    const result = await adminRelease.execute(projectRoot,plan,env,options,recheck);
+    const readAdminHistory = ()=>plan.adminFirstInstall
+      ? firstHistory(env,reservation) : readReleaseHistoryAll(projectRoot,env);
+    const result = await adminRelease.execute(projectRoot,plan,env,options,recheck,readAdminHistory);
     const entry = buildHistoryEntry(result.status,result.plan,result.logs,result.completedStepKeys);
     if (plan.adminFirstInstall) {
       try {
@@ -2153,6 +2155,11 @@ function appendReleaseHistory(projectRoot, entry, env = process.env, limit = 100
   const filePath = historyFile(env);
   const entries=readReleaseHistoryAll(projectRoot,env);
   if(entries.some(e=>e.id==='history-read-error'))throw Error('历史不可读，禁止覆盖');
+  if (entry.releaseTarget==='admin' && entry.dryRun===false && entry.status==='EXECUTED') {
+    // Compare before retention can drop an older conflicting receipt.
+    adminRelease.latest(entries,entry.adminReceipt);
+    adminRelease.latest([entry]);
+  }
   const head=entries.find(e=>e.releaseTarget==='game'&&e.dryRun===false&&e.status==='EXECUTED'&&e.includeStackDeploy);
   const records = [entry,...entries];
   const adminHead = records.find(e=>e.releaseTarget==='admin' && e.dryRun===false && e.status==='EXECUTED');

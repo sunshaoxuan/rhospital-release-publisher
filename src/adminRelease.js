@@ -224,7 +224,26 @@ function validateFirstRequest(request,allowReadOnly=false) {
     '正式首装请求不完整或包含其他模式');
 }
 
-function latest(history) {
+function checkImageHistory(history,candidate) {
+  const jars = new Map();
+  function remember({imageId,jarSha256}) {
+    requireAdmin(!jars.has(imageId) || jars.get(imageId)===jarSha256,
+      '同一后台镜像 imageId 对应不同 jarSha256，请人工复核');
+    jars.set(imageId,jarSha256);
+  }
+  for (const h of history) {
+    const r = h.adminReceipt;
+    if (h.releaseTarget==='admin' && h.dryRun===false && h.status==='EXECUTED' &&
+        h.includeStackDeploy===true && r?.protocol==='admin-release/v1' && r.target==='admin' &&
+        r.mode==='production' && r.healthy===true && Array.isArray(h.completedStepKeys) &&
+        h.completedStepKeys.includes('admin-health') &&
+        typeof r.imageId==='string' && imageId.test(r.imageId) &&
+        typeof r.jarSha256==='string' && digest.test(r.jarSha256)) remember(r);
+  }
+  if (candidate) remember(candidate);
+}
+
+function latest(history,candidate) {
   requireAdmin(!history.some(h=>h.id==='history-read-error'),'历史不可读');
   const entry = history.find(h => h.releaseTarget === 'admin' && h.dryRun === false &&
     ['EXECUTED','RECOVERY_REQUIRED','INTERRUPTED'].includes(h.status));
@@ -233,8 +252,9 @@ function latest(history) {
   requireAdmin(entry.status === 'EXECUTED' && entry.includeStackDeploy === true &&
     r?.protocol === 'admin-release/v1' && r.target === 'admin' && r.mode === 'production' &&
     r.commit === entry.releaseCommit && sha.test(r.commit) && sha.test(r.tree) &&
-    r.image === service + ':' + entry.appTag && entry.imageTag === r.image && imageId.test(r.imageId) &&
-    digest.test(r.jarSha256) && r.healthy === true && entry.completedStepKeys?.includes('admin-health'),
+    r.image === service + ':' + entry.appTag && entry.imageTag === r.image && typeof r.imageId==='string' && imageId.test(r.imageId) &&
+    typeof r.jarSha256==='string' && digest.test(r.jarSha256) && r.healthy === true &&
+    Array.isArray(entry.completedStepKeys) && entry.completedStepKeys.includes('admin-health'),
     '上次后台发布待复核或缺少完整成功身份');
   if (r.firstInstall === true) {
     requireAdmin(r.baseline === null && r.instanceAbsent === true && r.residueAbsent === true &&
@@ -248,6 +268,7 @@ function latest(history) {
       r.source.candidateTree===r.tree && r.source.candidateCommit===r.commit &&
       digest.test(r.authorizationDigest),'正式首装缺少排他创建或健康回执');
   }
+  checkImageHistory(history,candidate);
   return entry;
 }
 
@@ -412,7 +433,7 @@ async function invoke(auth,root,input,signal) {
   return response.evidence;
 }
 
-async function execute(root,plan,env,options,recheck) {
+async function execute(root,plan,env,options,recheck,readHistory) {
   requireAdmin(!Object.hasOwn(plan,'adminReadOnlyPreview') && !Object.hasOwn(plan,'adminReadOnlyDigest') &&
     plan.executionAllowed!==false,'只读预览禁止执行');
   const data = plan.config.admin, spec = data.spec;
@@ -427,6 +448,9 @@ async function execute(root,plan,env,options,recheck) {
     commit:plan.gitCommit,tree:data.tree,image:plan.imageTag,manifestDigest:data.manifestDigest,
     executionDigest:data.executionDigest,assessmentId:plan.config.releaseImpactAssessment.assessmentId,
     baseline:plan.changeAnalysis.targets.admin.baselineCommit,comparison:auth.comparison,actions:[]};
+  function verifyImage() {
+    if (!fixture) latest(readHistory(),receipt);
+  }
   let writing = false, deployed = false, current;
   const signal = options.signal;
   const result = status => ({status,plan,completedStepKeys,logs,adminReceipt:receipt,recoveryBoundaryEntered:writing && !fixture});
@@ -467,6 +491,7 @@ async function execute(root,plan,env,options,recheck) {
       }
       if (action === 'admin-migrate' || action === 'admin-deploy') {
         if (!first) recheck();
+        verifyImage();
         writing = true;
         progress(step);
       }
@@ -490,10 +515,11 @@ async function execute(root,plan,env,options,recheck) {
         }
         case 'admin-image':
           fields(evidence,'image imageId jarSha256');
-          requireAdmin(evidence.image === plan.imageTag && imageId.test(evidence.imageId) &&
+          requireAdmin(evidence.image === plan.imageTag && typeof evidence.imageId==='string' && imageId.test(evidence.imageId) &&
             evidence.jarSha256 === receipt.jarSha256 && hash(fs.readFileSync(regular(root,spec.build.jar))) === receipt.jarSha256,
             '后台镜像或产物身份不匹配');
           receipt.imageId = evidence.imageId;
+          verifyImage();
           break;
         case 'admin-preflight':
           fields(evidence,'service previous backupReady ledgerClean'+(first?' instanceAbsent residueAbsent topology':''));
@@ -566,6 +592,7 @@ async function execute(root,plan,env,options,recheck) {
       !text(root,'status','--porcelain','--untracked-files=all') && !fs.existsSync(path.join(root,spec.build.jar)),
       '后台执行必须使用干净候选工作树');
     for (const step of plan.steps.filter(s=>!s.recoveryOnly)) await run(step);
+    verifyImage();
     return result(fixture?'DRY_RUN':'EXECUTED');
   } catch (error) {
     function recordFailure(reason) {
