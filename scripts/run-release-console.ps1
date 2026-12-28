@@ -49,7 +49,27 @@ function Get-InstallDigest([byte[]]$Bytes) {
   finally { $sha.Dispose() }
 }
 
+function Assert-AdminV2File([string]$File) {
+  Assert-PreviewFile $File -Install
+  $item = Get-Item -LiteralPath $File -Force
+  if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
+    $acl = Get-Acl -LiteralPath $item.DirectoryName
+    $trusted = @('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Untrusted admin directory owner' }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {
+        throw 'Untrusted access to admin directory'
+      }
+    }
+  } elseif (([int]$item.UnixFileMode -band 63) -or ([int]$item.Directory.UnixFileMode -band 18)) {
+    throw 'Unprotected admin file or directory'
+  }
+}
+
 function Set-AdminPreviewBinding {
+  if (@(Get-ChildItem Env: | Where-Object { $_.Name -match '^RELEASE_PUBLISHER_ADMIN_(V2|TRUST)_' }).Count) {
+    throw 'Conflicting inherited admin settings'
+  }
   if (Test-Path Env:RELEASE_PUBLISHER_ADMIN_INSTALL_PIN) { throw 'Conflicting admin installation pin' }
   if ($Port -ne 8787 -or $repo -cne [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) { return }
   $runtime = [IO.DirectoryInfo]$repo
@@ -59,13 +79,18 @@ function Set-AdminPreviewBinding {
   $binding = Join-Path $service.FullName 'admin-preview-8787.json'
   $hasPreview = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-preview-8787.json').Length
   $install = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-first-install-8787.json').Length -gt 0
-  if (!$hasPreview -and !$install) { return }
+  $v2 = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-v2-8787.json').Length -gt 0
+  if (!$hasPreview -and !$install -and !$v2) { return }
+  if ($v2) {
+    if ($hasPreview -or $install -or (Test-Path Env:RELEASE_PUBLISHER_HISTORY_FILE)) { throw 'Conflicting admin bindings' }
+    $binding = Join-Path $service.FullName 'admin-v2-8787.json'
+  }
   if ($install -and $hasPreview) { throw 'Conflicting admin bindings' }
   if ($install) { $binding = Join-Path $service.FullName 'admin-first-install-8787.json' }
   if ((Test-Path Env:RELEASE_PUBLISHER_ADMIN_PREVIEW) -or (Test-Path Env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)) {
     throw 'Conflicting admin preview or execution configuration'
   }
-  Assert-PreviewFile $binding -Install:$install
+  if ($v2) { Assert-AdminV2File $binding } else { Assert-PreviewFile $binding -Install:$install }
   if (($runtime.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
       ($runtime.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked release directory' }
   $identity = @(git -C $repo rev-parse --path-format=absolute --git-common-dir HEAD --abbrev-ref HEAD)
@@ -78,6 +103,27 @@ function Set-AdminPreviewBinding {
   $bytes = [IO.File]::ReadAllBytes($binding)
   $json = [Text.UTF8Encoding]::new($false,$true).GetString($bytes).TrimStart([char]0xfeff)
   $quoted = '"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+  if ($v2) {
+    $pair = '"(authorizationFile|authorizationSha256|trustFile|trustSha256)"\s*:\s*' + $quoted
+    if ($json -cnotmatch ("\A\s*\{\s*$pair(?:\s*,\s*$pair){3}\s*\}\s*\z")) { throw 'Expected four admin v2 fields' }
+    $keys = @([regex]::Matches($json,$pair) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($keys.Count -ne 4) { throw 'Duplicate admin v2 fields' }
+    $config = $json | ConvertFrom-Json
+    if ($config.authorizationFile -eq $config.trustFile) { throw 'Admin v2 files must be separate' }
+    foreach ($prefix in @('authorization','trust')) {
+      $file = $config.($prefix + 'File')
+      $digest = $config.($prefix + 'Sha256')
+      Assert-AdminV2File $file
+      $separator = [IO.Path]::DirectorySeparatorChar
+      foreach ($root in @($ProjectRoot,$service.Parent.FullName)) {
+        $directory = [IO.Path]::GetFullPath($root).TrimEnd($separator) + $separator
+        if ($file.StartsWith($directory,[StringComparison]::OrdinalIgnoreCase)) { throw 'Admin v2 files must be external' }
+      }
+      if ($digest -cnotmatch '\A[a-f0-9]{64}\z' -or
+          (Get-InstallDigest ([IO.File]::ReadAllBytes($file))) -cne $digest) { throw 'Admin v2 digest mismatch' }
+    }
+    return $config
+  }
   if ($install) {
     $fileField = '"authorizationFile"\s*:\s*' + $quoted
     $hashField = '"authorizationSha256"\s*:\s*"[a-f0-9]{64}"'
@@ -123,7 +169,7 @@ function Set-AdminPreviewBinding {
   }
 }
 
-Set-AdminPreviewBinding
+$adminV2 = Set-AdminPreviewBinding
 
 $logDir = Join-Path $repo '.service'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -145,8 +191,29 @@ if ([string]::IsNullOrWhiteSpace($env:RHOSPITAL_RELEASE_AUTH_TOKEN_FILE)) {
 Set-Location $repo
 while ($true) {
   Add-Content -Path $logFile -Value "[$(Get-Date -Format o)] starting RHospital Release Console on ${BindAddress}:$Port"
-  node server.js *>> $logFile
+  if ($null -eq $adminV2) {
+    node server.js *>> $logFile
+  } else {
+    try {
+      $env:RELEASE_PUBLISHER_ADMIN_V2_FILE = $adminV2.authorizationFile
+      $env:RELEASE_PUBLISHER_ADMIN_V2_SHA256 = $adminV2.authorizationSha256
+      $env:RELEASE_PUBLISHER_ADMIN_TRUST_FILE = $adminV2.trustFile
+      $env:RELEASE_PUBLISHER_ADMIN_TRUST_SHA256 = $adminV2.trustSha256
+      node server.js *>> $logFile
+    } finally {
+      $env:RELEASE_PUBLISHER_ADMIN_V2_FILE = $null
+      $env:RELEASE_PUBLISHER_ADMIN_V2_SHA256 = $null
+      $env:RELEASE_PUBLISHER_ADMIN_TRUST_FILE = $null
+      $env:RELEASE_PUBLISHER_ADMIN_TRUST_SHA256 = $null
+    }
+  }
   $exitCode = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
   Add-Content -Path $logFile -Value "[$(Get-Date -Format o)] release console exited with code $exitCode; restarting in $RestartDelaySeconds seconds"
   Start-Sleep -Seconds $RestartDelaySeconds
+  if ($null -ne $adminV2) {
+    $next = Set-AdminPreviewBinding
+    if ($null -eq $next -or $next.authorizationFile -cne $adminV2.authorizationFile -or
+        $next.authorizationSha256 -cne $adminV2.authorizationSha256 -or $next.trustFile -cne $adminV2.trustFile -or
+        $next.trustSha256 -cne $adminV2.trustSha256) { throw 'Admin v2 binding changed' }
+  }
 }

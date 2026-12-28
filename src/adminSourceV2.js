@@ -26,11 +26,38 @@ function outside(root,file) {
   return relative.startsWith('..'+path.sep) || path.isAbsolute(relative);
 }
 // The service removes these values before starting Git or any child.
-function bind(env,file,expected,trustFile,trustPin) {
+function managedBinding(serviceDir,round,values) {
+  const home=path.dirname(serviceDir);
+  for(const name of ['admin-preview-8787.json','admin-first-install-8787.json'])
+    check(!fs.lstatSync(path.join(serviceDir,name),{throwIfNoEntry:false}),'后台绑定冲突');
+  const file=path.join(serviceDir,'admin-v2-8787.json');
+  const bytes=round.read(file,true);
+  check(bytes.length<=16384,'后台绑定过大');
+  const raw=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  const config=JSON.parse(raw);
+  fields(config,'authorizationFile authorizationSha256 trustFile trustSha256');
+  // Reject duplicate or escaped property names even when JSON.parse collapsed them.
+  const tokens=[...raw.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)];
+  check(tokens.length===4 && tokens.every(m=>/^"(authorizationFile|authorizationSha256|trustFile|trustSha256)"/.test(m[0])) &&
+    same(config,values) && digest(values.trustSha256) && values.authorizationFile!==values.trustFile &&
+    [values.authorizationFile,values.trustFile].every(f=>typeof f==='string' && path.isAbsolute(f) && outside(home,f)),
+    '后台绑定与进程不符');
+  return hash(bytes);
+}
+function bind(env,file,expected,trustFile,trustPin,serviceDir) {
   check(!env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION && !env.RELEASE_PUBLISHER_ADMIN_PREVIEW &&
     !env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN && digest(expected),'独立源授权冲突或未固定');
+  const identities=new Map();
+  let originalBinding;
   const read=()=>{
-    const bytes=external(file);
+    const round=crossing.protection(identities);
+    if(serviceDir){
+      const current=managedBinding(serviceDir,round,{authorizationFile:file,authorizationSha256:expected,
+        trustFile,trustSha256:trustPin});
+      originalBinding??=current;
+      check(current===originalBinding,'受管绑定漂移');
+    }
+    const bytes=serviceDir?round.read(file,true):external(file);
     check(process.platform==='win32' || !(fs.statSync(file).mode&0o077),'授权只可由受信账户读取');
     check(hash(bytes)===expected,'独立源授权漂移');
     const a=JSON.parse(bytes.toString('utf8'));
@@ -38,7 +65,7 @@ function bind(env,file,expected,trustFile,trustPin) {
     check(a.protocol==='admin-environment/v2' && a.target==='admin' && a.mode==='production' &&
       sha(a.candidate) && sha(a.tree) && typeof a.tag==='string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/.test(a.tag) &&
       digest(a.nonce) && typeof a.expiresAt==='string' && Date.parse(a.expiresAt)>Date.now() &&
-      new Date(a.expiresAt).toISOString()===a.expiresAt && admin.validTopology(a.topology,true) &&
+      new Date(a.expiresAt).toISOString()===a.expiresAt && admin.validV2Topology(a.topology) &&
       a.firstInstall===(a.previous===null),'独立源授权、期限或拓扑无效');
     const root=a.root;
     check(!env.RHOSPITAL_PROJECT_ROOT || (outside(root,path.resolve(env.RHOSPITAL_PROJECT_ROOT)) &&
@@ -52,7 +79,8 @@ function bind(env,file,expected,trustFile,trustPin) {
       (path.isAbsolute(a.origin) && fs.realpathSync(a.origin)===a.origin && /^rhospital-admin(?:\.git)?$/.test(path.basename(a.origin)))) &&
       text(root,'remote','get-url','--all','origin')===a.origin &&
       text(root,'config','--get-all','remote.origin.url')===a.origin,'独立 Git 来源不匹配');
-    const trust=crossing.load(trustFile,trustPin,a,file,[path.resolve(__dirname,'..'),env.RHOSPITAL_PROJECT_ROOT]);
+    const trust=crossing.load(trustFile,trustPin,a,file,[path.resolve(__dirname,'..'),env.RHOSPITAL_PROJECT_ROOT,
+      serviceDir && path.dirname(serviceDir)],round);
     return {a,bytes,sourceId:hash(a.origin),authorizationDigest:expected,trust};
   };
   read();
@@ -209,7 +237,7 @@ async function execute(root,env,request,readHistory,assess,options) {
     root===path.resolve(publisherRoot,'.release-worktrees',jobId),'必须使用受管任务工作树');
   const receipt=p.adminReceipt={protocol:'admin-release/v2',target:'admin',mode:'production',sourceId,
     authorizationDigest,planDigest:p.planDigest,commit:a.candidate,tree:a.tree,image:p.imageTag,
-    baseline:spec.baseline,firstInstall:a.firstInstall,topology:a.topology,actions:[],runtime:spec.runtime,
+    baseline:spec.baseline,firstInstall:a.firstInstall,topology:a.topology,database:spec.database,actions:[],runtime:spec.runtime,
     build:spec.build,manifestDigest:hash(plugin),executionDigest:hash(spec)};
   if(active)receipt.handover={approvalDigest:trust.approvalDigest,observations:[]};
   const logs=[],completedStepKeys=[];
@@ -217,7 +245,7 @@ async function execute(root,env,request,readHistory,assess,options) {
   const result=status=>({status,plan:p,logs,completedStepKeys,adminReceipt:receipt,recoveryBoundaryEntered:writing});
   function verify(){
     options.signal?.throwIfAborted();
-    env[pin]();
+    // The locked history reader already reopens and checks the entire trust set.
     const h=readHistory();
     if(active){
       check(!denied.has(receipt.imageId),'旧镜像身份禁止复用');
@@ -262,6 +290,7 @@ async function execute(root,env,request,readHistory,assess,options) {
         writing=true;
         options.onProgress?.({...result('RUNNING'),currentStepKey:action,currentStepTitle:step.title});
         crossing.live(trust.p);
+        check(Date.now()-Date.parse(obs.body.observedAt)<=15000,'交接实证过期');
       }
       const e=await admin.invoke(a,root,input,options.signal);
       const artifact=inspect(root,binding,!!receipt.artifactSha256 || action==='admin-package');

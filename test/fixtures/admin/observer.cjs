@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const dir=path.dirname(__dirname);
 if(!path.basename(dir).startsWith('publisher-site-') || process.cwd()!==__dirname ||
- process.env.RELEASE_PUBLISHER_ADMIN_TRUST_FILE || process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE)process.exit(2);
+ Object.keys(process.env).some(k=>/^RELEASE_PUBLISHER_ADMIN_(V2|TRUST)_/.test(k)))process.exit(2);
 const q=JSON.parse(fs.readFileSync(0));
 if(q.runtime || q.previous || q.imageId || q.artifactSha256)process.exit(3);
 const {protocol,phase,challenge,approvalDigest}=q;

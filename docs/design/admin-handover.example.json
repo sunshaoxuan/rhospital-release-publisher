@@ -47,14 +47,14 @@
     "driverSha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "expiresAt": "2000-01-01T00:00:00.000Z",
     "topology": {
+      "scope": "admin-api-only/v1",
       "sameExistingEnvironment": true,
       "separateContainers": true,
       "internalNetwork": true,
-      "sameDatabase": true,
-      "requiredResourcesReachable": true,
       "noNewEnvironment": true,
-      "databasePortsPrivate": true,
-      "resourcePortsPrivate": true
+      "resourcePortsPrivate": true,
+      "databaseAccess": false,
+      "apiAvailabilityRequired": false
     },
     "nonce": "0000000000000000000000000000000000000000000000000000000000000000",
     "handoverId": "66a0acf498240ea61ce3ce698c5a30eb6824242b39695f8689d7c32499c79748"
@@ -70,7 +70,7 @@
       "reviewer": "reviewer-01",
       "issuedAt": "1999-12-31T23:45:00.000Z",
       "expiresAt": "2000-01-01T00:00:00.000Z",
-      "authorizationDigest": "d509bbcbfbb6b868aa008d7b82c7f97af6d9fa855d5c0a6509c8a9736f678d5b",
+      "authorizationDigest": "e6f21cb4d1864574344679442a32f13b2c95e70e3acca90bb1c6b5f07d99ba14",
       "sourceId": "9f7fe60b66ed23cba0844d912d39c22107ddaaeeeb6104b65256e8cb9d6b26f1",
       "candidate": "1111111111111111111111111111111111111111",
       "tree": "2222222222222222222222222222222222222222",
@@ -140,7 +140,7 @@
   },
   "observationRequest": {
     "protocol": "admin-observation/v1",
-    "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
+    "approvalDigest": "2c9ab25ad364335598caf109037b369050dc969355f6afdde70e98cfb4dd15cf",
     "phase": "deploy",
     "challenge": "8888888888888888888888888888888888888888888888888888888888888888",
     "environment": "example-private",
@@ -149,7 +149,7 @@
   "observationResponse": {
     "body": {
       "protocol": "admin-observation/v1",
-      "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
+      "approvalDigest": "2c9ab25ad364335598caf109037b369050dc969355f6afdde70e98cfb4dd15cf",
       "phase": "deploy",
       "challenge": "8888888888888888888888888888888888888888888888888888888888888888",
       "observedAt": "1999-12-31T23:55:00.000Z",
@@ -165,8 +165,8 @@
     "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
   },
   "guard": {
-    "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
-    "observationDigest": "d5d052c0b8f7723060af8a6587a8ba7b41de8f11f053b58ee1e3b330c69aaa7c",
+    "approvalDigest": "2c9ab25ad364335598caf109037b369050dc969355f6afdde70e98cfb4dd15cf",
+    "observationDigest": "ffe07c8463634de79a5d7e4000c579417558ef7fb919a6370e54067c44b904d5",
     "expected": {
       "service": "hospital-admin",
       "environment": "example-private",
@@ -174,5 +174,11 @@
       "imageId": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "artifactSha256": "4444444444444444444444444444444444444444444444444444444444444444"
     }
+  },
+  "binding": {
+    "authorizationFile": "C:\\secured\\authorization.json",
+    "authorizationSha256": "e6f21cb4d1864574344679442a32f13b2c95e70e3acca90bb1c6b5f07d99ba14",
+    "trustFile": "C:\\secured\\trust.json",
+    "trustSha256": "d63b2c1207c11ee1ca0b48c75a72fde30e5654cbef1c5152ae331e66c0846eb0"
   }
 }

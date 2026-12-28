@@ -31,7 +31,7 @@ function setup(t,edit=()=>{}){
   git('push','-q','origin','HEAD:master');
   return git('rev-parse','HEAD');
  };
- const history=path.join(dir,'history.json'),file=path.join(dir,'private.json'),driver=path.join(dir,'site.cjs');
+ const history=path.join(dir,'console','.release-history.json'),file=path.join(dir,'private.json'),driver=path.join(dir,'site.cjs');
  save(history,[]);
  save(path.join(dir,'fault'),'');
  fs.copyFileSync(path.join(__dirname,'fixtures/admin/site.cjs'),driver);
@@ -71,6 +71,23 @@ function setup(t,edit=()=>{}){
 }
 async function run(f,fault=''){
  save(path.join(f.dir,'fault'),fault);
+ if(!f.trustFile){
+  // Unbound first installs remain a library-only fixture. Never grant these through HTTP.
+  const {createReleaseWorktree,removeReleaseWorktree,isolatedGit}=require('../src/releaseWorktree');
+  const publisherRoot=path.join(f.dir,'console'),jobId='1-abc';
+  const root=await createReleaseWorktree(f.auth.root,publisherRoot,jobId,f.auth.candidate,isolatedGit);
+  const lease=require('../src/publisherOperationLock').acquireOperationLock(path.join(publisherRoot,'.service','publisher-operation.lock'),'job');
+  try{
+   const {planDigest}=f.plan();
+   const job=await core.executePlan(root,{...f.request,planDigest},f.boundEnv,
+     {publisherRoot,jobId,checkOwner(){assert(lease.owner.token);}});
+   return job;
+  }finally{
+   await removeReleaseWorktree(f.auth.root,publisherRoot,jobId,isolatedGit);
+   lease.release();
+  }
+ }
+ f.installation=f.bound=true;
  const server=await managed(f);
  try{
   const call=server.call;
@@ -99,12 +116,12 @@ async function run(f,fault=''){
   assert.fail('isolated job timeout');
  }finally{await server.close();}
 }
-test('independent server, plan, worker and history use the pinned site source only',async t=>{
+test('independent library plan, worker and history use the pinned site source only',async t=>{
  const f=setup(t);
  assert.equal(analyzeReleaseChanges(f.root,f.request,f.boundEnv).targetCommit,f.auth.candidate);
  const job=await run(f);
  assert.equal(job.status,'EXECUTED',JSON.stringify(job.logs));
- assert.equal(job.sourceProjectRoot,f.auth.root);
+
  const records=read(f.history),r=admin.latest(records).adminReceipt;
  assert(!Object.hasOwn(r,'jarSha256'));
  assert.equal(r.artifactSha256,hash('synthetic site '+r.commit));
@@ -162,14 +179,16 @@ for(const fault of ['digest','link','drift','health'])test('site rejects '+fault
 
 const crossing=require('../src/adminHandover');
 const core=require('../src/releasePublisherCore');
-function reviewed(t){
+function reviewed(t,count=5){
  const f=setup(t,x=>{x.execution.baseline=crossing.baseline;});
+ f.auth.topology=structuredClone(require('../docs/design/admin-handover.example.json').authorization.topology);
  const old=['EXECUTED','ERROR','CANCELLED','RECOVERY_REQUIRED','EXECUTED'].map((status,i)=>({
   id:'old-'+i,releaseTarget:'admin',dryRun:false,status,releaseCommit:'a'.repeat(40),includeStackDeploy:true,
   imageTag:'hospital-admin:legacy',appTag:'legacy',completedStepKeys:status==='EXECUTED'?admin.fixed:[],
   adminReceipt:{protocol:'admin-release/v1',target:'admin',mode:'production',commit:'a'.repeat(40),tree:'c'.repeat(40),
     image:'hospital-admin:legacy',imageId:'sha256:'+'b'.repeat(64),jarSha256:(i===4?'2':'1').repeat(64),
     healthy:status==='EXECUTED'}}));
+ while(old.length<count)old.push({...old[1],id:'old-'+old.length});
  old.push({id:'other',releaseTarget:'forum',status:'EXECUTED',dryRun:false});
  const previous={environment:'test-env',service:'hospital-admin',instanceId:'site-old',
   imageId:'sha256:'+'d'.repeat(64),artifactSha256:'e'.repeat(64)};
@@ -184,7 +203,7 @@ function reviewed(t){
  fs.writeFileSync(path.join(privateDir,'key'),observer.privateKey.export({format:'pem',type:'pkcs8'}),{mode:0o600});
  Object.assign(f.auth,{previous,firstInstall:false,handoverId:hash('synthetic approval')});
  save(f.file,f.auth);
- const decisions=old.slice(0,5).map(h=>{
+ const decisions=old.slice(0,-1).map(h=>{
   const evidence='offline disposition '+h.id, evidenceSha256=hash(evidence);
   fs.writeFileSync(path.join(privateDir,evidenceSha256+'.review'),evidence,{mode:0o600});
   return {id:h.id,status:h.status,recordDigest:hash(h),evidenceSha256,
@@ -214,6 +233,7 @@ test('reviewed transfer preserves all evidence and allows only a later same-sour
    [...example.impact.targets.admin.coveredRuntimePaths].sort());
  const job=await run(f);
  assert.equal(job.status,'EXECUTED',JSON.stringify(job.logs));
+ assert.equal(job.sourceProjectRoot,f.auth.root);
  assert.deepEqual(fs.readFileSync(crossing.archivePath(f.history)),raw);
  assert(fs.readFileSync(f.history,'utf8').endsWith(raw.toString().slice(1)));
  assert(!JSON.stringify(job).includes(f.trustFile));
@@ -221,6 +241,10 @@ test('reviewed transfer preserves all evidence and allows only a later same-sour
  assert.throws(()=>admin.latest(entries));
  const r=admin.latest(entries,null,trust).adminReceipt;
  assert.equal(r.firstInstall,false);
+ assert.deepEqual(r.topology,f.auth.topology);
+ assert.deepEqual(r.deploy.topology,f.auth.topology);
+ assert.deepEqual(r.preflight.topology,f.auth.topology);
+ assert.equal(r.database,'none');
  assert.equal(r.baseline,crossing.baseline);
  assert.deepEqual(r.handover.observations.map(v=>v.body.phase),['before','deploy','after']);
  assert.throws(()=>f.plan(),/消费|漂移/);
@@ -242,6 +266,12 @@ test('reviewed transfer preserves all evidence and allows only a later same-sour
  const final=read(f.history);
  assert.equal(admin.latest(final,null,site.trustFor(f.boundEnv)).adminReceipt.baseline,r.commit);
  assert.deepEqual(final.slice(-f.old.length),f.old);
+ for(const alter of [r=>r.database='shared',r=>r.topology.databaseAccess=true,
+    r=>r.preflight.topology.sameDatabase=true,r=>r.deploy.topology.apiAvailabilityRequired=true]){
+  const changed=structuredClone(final);
+  alter(changed.find(h=>h.adminReceipt?.baseline===crossing.baseline).adminReceipt);
+  assert.throws(()=>admin.latest(changed,null,trust));
+ }
  assert.throws(()=>admin.latest(final,{imageId:f.old[0].adminReceipt.imageId},trust),/禁止复用/);
 });
 test('reviewed transfer rejects incomplete review, ambiguous jobs, substituted trust, stale or missing material',t=>{
@@ -283,3 +313,115 @@ for(const fault of ['signature','challenge','stale','change','reuse','artifact',
   assert.throws(()=>f.plan(),/消费|未决/);
  });
 }
+
+test('API-only topology is closed, v2-only and incompatible with database work',t=>{
+ const api=require('../docs/design/admin-handover.example.json').authorization.topology;
+ assert.equal(admin.validTopology(api,true),false);
+ assert(admin.validV2Topology(example.authorization.topology));
+ assert(admin.validV2Topology(require('../docs/design/admin-first-install.example.json').installTopologyV2));
+ const f=setup(t);
+ for(const k of Object.keys(api)){
+  const missing={...api};delete missing[k];
+  assert(!admin.validV2Topology(missing));
+  f.auth.topology={...api,[k]:!api[k]};
+  assert.throws(f.pin);
+ }
+ for(const key of ['sameDatabase','requiredResourcesReachable','databasePortsPrivate','beforeSha256']){
+  f.auth.topology={...api,[key]:true};
+  assert.throws(f.pin);
+ }
+ const db=setup(t,x=>{x.execution.database='shared';});
+ db.auth.topology=api;db.pin();
+ assert.throws(()=>db.plan());
+});
+test('inherited v2 values alone cannot start an authorized console',async t=>{
+ const f=reviewed(t);
+ await assert.rejects(managed(f),/8787/);
+ f.bound=f.installation=f.skipBinding=true;
+ await assert.rejects(managed(f),/绑定/);
+});
+test('managed binding checks every field, exclusive identity and replacements on each read',t=>{
+ const f=reviewed(t),dir=path.join(f.dir,'console','.service');
+ fs.mkdirSync(dir,{recursive:true});
+ const file=path.join(dir,'admin-v2-8787.json');
+ const data={authorizationFile:f.file,authorizationSha256:hash(fs.readFileSync(f.file)),
+  trustFile:f.trustFile,trustSha256:hash(fs.readFileSync(f.trustFile))};
+ const bind=()=>site.bind({},f.file,data.authorizationSha256,f.trustFile,data.trustSha256,dir);
+ const write=value=>fs.writeFileSync(file,typeof value==='string'?value:JSON.stringify(value),{mode:0o600});
+ for(const value of [{...data,extra:true},{...data,trustFile:undefined},{...data,authorizationSha256:'a'.repeat(64)},
+   JSON.stringify(data).replace('{','{"trustFile":"other",')]){
+  write(value);assert.throws(bind);
+ }
+ write(data);
+ const env=bind();
+ const old=path.join(dir,'admin-preview-8787.json');
+ save(old,'{}');assert.throws(()=>site.trustFor(env));fs.unlinkSync(old);
+ fs.renameSync(file,file+'.old');write(data);
+ assert.throws(()=>site.trustFor(env),/替换/);
+ const second=bind();
+ fs.linkSync(f.trustFile,f.trustFile+'.alias');
+ assert.throws(()=>site.trustFor(second));
+ fs.unlinkSync(f.trustFile+'.alias');
+ const third=bind(),bytes=fs.readFileSync(f.file);
+ fs.renameSync(f.file,f.file+'.old');fs.writeFileSync(f.file,bytes,{mode:0o600});
+ assert.throws(()=>site.trustFor(third));
+});
+
+test('41 signed reviews use one fresh PowerShell process per ACL round including parent directories',t=>{
+ const f=reviewed(t,41);
+ f.plan();
+ const service=path.join(f.dir,'console','.service');
+ fs.mkdirSync(service,{recursive:true});
+ const binding=path.join(service,'admin-v2-8787.json');
+ fs.writeFileSync(binding,'{}',{mode:0o600});
+ const child=require('node:child_process');
+ const filename=require.resolve('../src/adminHandover');
+ const original=require('node:module').createRequire(filename);
+ const captured=[];
+ let deny='';
+ // Exercise the actual batch and transport with synthetic Windows principals on the offline host.
+ function execFileSync(binary,args,options){
+  assert.match(binary,/powershell\.exe$/i);
+  const paths=JSON.parse(Buffer.from(options.input,'base64'));
+  captured.push(paths);
+  const mock=`
+   function Get-Acl([string]$LiteralPath) {
+     $obj=[PSCustomObject]@{File=$LiteralPath}
+     $obj | Add-Member ScriptMethod GetOwner { $sid=if($this.File -eq $env:DENY){'unknown'}else{'S-1-5-18'}
+       return [PSCustomObject]@{Value=$sid} }
+     $obj | Add-Member ScriptMethod GetAccessRules { return @() }
+     return $obj
+   }
+  `;
+  const cmd=args.at(-1).replace('[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',"'fixture'");
+  return child.execFileSync('powershell',[...args.slice(0,-1),mock+cmd],
+    {...options,env:{...process.env,DENY:deny},stdio:['pipe','pipe','pipe']});
+ }
+ const mod={exports:{}};
+ require('node:vm').runInNewContext(fs.readFileSync(filename,'utf8'),{
+  process:{platform:'win32',env:{SystemRoot:f.dir}},module:mod,Buffer,
+  require:name=>name==='node:child_process'?{...child,execFileSync}:original(name)
+ },{filename});
+ const identities=new Map();
+ const load=()=>{
+  const round=mod.exports.protection(identities);
+  round.read(binding,true);
+  return mod.exports.load(f.trustFile,f.env.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256,f.auth,f.file,[],round);
+ };
+ for(let i=1;i<=2;i++){
+  assert.equal(load().active,true);
+  assert.equal(captured.length,i);
+  const paths=captured.at(-1);
+  const files=[binding,f.trustFile,f.file,f.auth.driver,f.collector,
+    ...f.p.decisions.map(d=>path.join(path.dirname(f.trustFile),d.evidenceSha256+'.review'))];
+  assert.equal(paths.filter(p=>p.endsWith('.review')).length,41);
+  assert.deepEqual(paths.sort(),[...new Set([...files,...files.map(p=>path.dirname(p))])].sort());
+ }
+ t.diagnostic('ACL reviews=41 successfulRounds=2 PowerShellProcesses='+captured.length+' pathsPerRound='+captured[0].length);
+ deny=path.dirname(f.trustFile);
+ assert.throws(load,/交接授权/);
+ assert.equal(captured.length,3);
+ deny=captured[0].find(p=>p.endsWith('.review'));
+ assert.throws(load,/交接授权/);
+ assert.equal(captured.length,4);
+});

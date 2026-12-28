@@ -82,17 +82,26 @@ async function managed(f) {
   if(!fs.existsSync(runtime)){
    git('worktree','add','-q','--detach',runtime,head);
    const canonical=path.join(home,'.release-history.json');
-   fs.copyFileSync(f.history,canonical);
+   if(f.history!==canonical)fs.copyFileSync(f.history,canonical);
    f.history=canonical;
    f.link=path.join(runtime,'.release-history.json');
    fs.symlinkSync(canonical,f.link,'file');
   }
   delete settings.RELEASE_PUBLISHER_HISTORY_FILE;
+  if(f.site && !f.skipBinding){
+   fs.writeFileSync(path.join(home,'.service','admin-v2-8787.json'),JSON.stringify({
+    authorizationFile:settings.RELEASE_PUBLISHER_ADMIN_V2_FILE,
+    authorizationSha256:settings.RELEASE_PUBLISHER_ADMIN_V2_SHA256,
+    trustFile:settings.RELEASE_PUBLISHER_ADMIN_TRUST_FILE,
+    trustSha256:settings.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256
+   }),{mode:0o600});
+  }
  }
  // Keep the real launch checks, redirect only the test listener to an ephemeral loopback port.
  const args=f.bound?['-e',`
   const proto=require('node:http').Server.prototype,listen=proto.listen;
   proto.listen=function(port,host,cb){
+   if(Object.keys(process.env).some(k=>/^RELEASE_PUBLISHER_ADMIN_(V2|TRUST)_/.test(k)))throw Error('leaked binding');
    if(port!==8787 || host!=='127.0.0.1' || process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN ||
       process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)throw Error('unexpected service environment');
    return listen.call(this,0,host,cb);

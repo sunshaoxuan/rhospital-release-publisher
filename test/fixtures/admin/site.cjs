@@ -2,8 +2,10 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const q=JSON.parse(fs.readFileSync(0,'utf8'));
 const {requestId,protocol,action,target,mode,commit,tree,sourceId,image,previous,topology,firstInstall,artifactSha256,imageId,deploymentId}=q;
-if(!path.basename(__dirname).startsWith('publisher-site-') || !process.cwd().startsWith(path.join(__dirname,'console','.release-worktrees')+path.sep)
- || protocol!=='admin-action/v2' || target!=='admin' || q.packageArgs || q.jarSha256 || process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE)process.exit(2);
+const relative=path.relative(path.join(__dirname,'console'),process.cwd()).split(path.sep).join('/');
+if(!path.basename(__dirname).startsWith('publisher-site-') ||
+ !/^(?:\.service\/releases\/[0-9a-f]{12}\/)?\.release-worktrees\/[0-9]+-[0-9a-f]+$/.test(relative)
+ || protocol!=='admin-action/v2' || target!=='admin' || q.packageArgs || q.jarSha256 || Object.keys(process.env).some(k=>/^RELEASE_PUBLISHER_ADMIN_(V2|TRUST)_/.test(k)))process.exit(2);
 const hash=value=>crypto.createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value,
  (_,v)=>v && typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)).digest('hex');
 const log=path.join(__dirname,'calls');

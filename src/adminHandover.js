@@ -26,33 +26,66 @@ function key(encoded){
   check(publicKey.asymmetricKeyType==='ed25519' && publicKey.export({format:'der',type:'spki'}).toString('base64')===encoded);
   return publicKey;
 }
-function protectedFile(file,secret=false){
-  check(typeof file==='string' && path.isAbsolute(file) && fs.realpathSync(file)===file,'受保护路径异常');
-  const stat=fs.lstatSync(file),parent=fs.statSync(path.dirname(file));
-  check(stat.isFile() && stat.nlink===1 && stat.size<=8*1024*1024,'受保护文件身份异常');
-  if(process.platform==='win32'){
-    // Fixed, non-interpolated ACL check. No application code or request paths.
-    const system=process.env.SystemRoot;
-    execFileSync(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
-      ['-NoProfile','-NonInteractive','-Command',`
-      $ErrorActionPreference='Stop'
-      $trusted=@('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-      foreach($p in @($env:CHECK_FILE,[IO.Path]::GetDirectoryName($env:CHECK_FILE))){
-        $acl=Get-Acl -LiteralPath $p
-        if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted){ exit 1 }
-        foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
-          if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted){ exit 2 }
-        }
-      }`],{timeout:10000,windowsHide:true,stdio:'ignore',env:{SystemRoot:system,CHECK_FILE:file}});
-  }else{
-    check([parent,stat].every(s=>[0,process.getuid()].includes(s.uid) && !(s.mode&0o022)) &&
-      (!secret || !(stat.mode&0o077)),'受保护文件权限异常');
-  }
-  return fs.readFileSync(file);
+function identity(file,directory=false){
+  check(typeof file==='string' && path.isAbsolute(file) && path.normalize(file)===file &&
+    fs.realpathSync(file)===file && !/[\x00-\x1f]/.test(file),'受保护路径异常');
+  const s=fs.lstatSync(file,{bigint:true});
+  check(directory?s.isDirectory():s.isFile() && s.nlink===1n && s.size<=8388608n,'受保护文件身份异常');
+  return [s.dev,s.ino,s.birthtimeNs,...(directory?[]:[s.size,s.mtimeNs,s.ctimeNs])].join('/');
 }
-function load(file,pin,a,authFile,excluded){
+function windowsAcl(paths){
+  const system=process.env.SystemRoot;
+  // Paths are data on stdin. Only an exact completion count can grant access.
+  const output=execFileSync(path.join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-Command',`
+    $ErrorActionPreference='Stop'
+    $trusted=@('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    $paths=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
+    $count=0
+    foreach($p in $paths){
+      if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){exit 3}
+      $acl=Get-Acl -LiteralPath $p
+      if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted){exit 1}
+      foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+        if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted){exit 2}
+      }
+      $count++
+    }
+    [Console]::Write("ACL:"+$count)`],{timeout:10000,windowsHide:true,encoding:'utf8',
+      stdio:['pipe','pipe','pipe'],input:Buffer.from(JSON.stringify(paths)).toString('base64'),env:{SystemRoot:system}});
+  check(output==='ACL:'+paths.length,'批量 ACL 回执不完整');
+}
+function protection(identities=new Map()){
+  const paths=new Map();
+  function record(file,directory){
+    const value=identity(file,directory);
+    check(!identities.has(file) || identities.get(file)===value,'受保护文件被替换');
+    identities.set(file,value);
+    paths.set(file,directory);
+  }
+  return {
+    read(file,secret=false){
+      record(file,false);
+      record(path.dirname(file),true);
+      if(process.platform!=='win32'){
+        const stat=fs.statSync(file),parent=fs.statSync(path.dirname(file));
+        check([parent,stat].every(s=>[0,process.getuid()].includes(s.uid) && !(s.mode&0o022)) &&
+          (!secret || !(stat.mode&0o077)),'受保护文件权限异常');
+      }
+      const bytes=fs.readFileSync(file);
+      check(identity(file)===identities.get(file),'读取期间文件变化');
+      return bytes;
+    },
+    finish(){
+      if(process.platform==='win32')windowsAcl([...paths.keys()]);
+      for(const [file,directory] of paths)check(identity(file,directory)===identities.get(file),'权限核验期间文件变化');
+    }
+  };
+}
+function load(file,pin,a,authFile,excluded,round=protection()){
   if(file===undefined && pin===undefined && !Object.hasOwn(a,'handoverId'))return null;
   try{
+    const protectedFile=round.read;
     const bytes=protectedFile(file,true);
     check(valid(pin) && hash(bytes)===pin);
     const t=JSON.parse(bytes.toString('utf8'));
@@ -84,9 +117,11 @@ function load(file,pin,a,authFile,excluded){
       const proof=protectedFile(path.join(path.dirname(file),d.evidenceSha256+'.review'),true);
       check(proof.length && hash(proof)===d.evidenceSha256);
     }
+    const authorization=protectedFile(authFile,true);
+    round.finish();
     const active=Object.hasOwn(a,'handoverId');
     if(active){
-      check(a.handoverId===p.id && hash(protectedFile(authFile,true))===p.authorizationDigest &&
+      check(a.handoverId===p.id && hash(authorization)===p.authorizationDigest &&
         p.sourceId===hash(a.origin) && p.candidate===a.candidate && p.tree===a.tree &&
         p.image==='hospital-admin:'+a.tag && !a.firstInstall && same(a.previous,p.previous));
       live(p);
@@ -151,7 +186,9 @@ async function observe(trust,phase,receipt,signal){
     environment:trust.p.previous.environment,service:trust.p.previous.service};
   const started=Date.now();
   try{
-    check(hash(protectedFile(trust.collector))===trust.p.collectorSha256);
+    const round=protection();
+    check(hash(round.read(trust.collector))===trust.p.collectorSha256);
+    round.finish();
     const raw=await new Promise((resolve,reject)=>{
       const child=execFile(process.execPath,[trust.collector],{cwd:path.dirname(trust.collector),signal,
         timeout:15000,maxBuffer:16384,windowsHide:true,env:process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{}},
@@ -247,4 +284,4 @@ function verifyFiles(file,history,trust,consumed){
       '交接原始档案漂移');
   }
 }
-module.exports={archivePath,preserved,prepend,verifyFiles,baseline,load,review,partition,observe,live};
+module.exports={protection,archivePath,preserved,prepend,verifyFiles,baseline,load,review,partition,observe,live};

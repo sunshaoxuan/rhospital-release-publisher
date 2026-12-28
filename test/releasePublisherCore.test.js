@@ -3423,6 +3423,10 @@ test('8787 runner binds only a protected read-only file in its own detached rele
     $ErrorActionPreference = 'Stop'
     function node {
       if ($env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION) { throw 'Unexpected authorization' }
+      foreach ($name in @('V2_FILE','V2_SHA256','TRUST_FILE','TRUST_SHA256')) {
+        if ([Environment]::GetEnvironmentVariable('RELEASE_PUBLISHER_ADMIN_'+$name) -cne
+            [Environment]::GetEnvironmentVariable('EXPECTED_'+$name)) { throw 'Wrong independent binding' }
+      }
       if ([string]$env:RELEASE_PUBLISHER_ADMIN_INSTALL_PIN -cne [string]$env:EXPECTED_PIN) { throw 'Wrong pin' }
       if ([string]$env:RELEASE_PUBLISHER_ADMIN_PREVIEW -cne [string]$env:EXPECTED_FILE) { throw 'Wrong preview binding' }
       throw 'CapturedChild'
@@ -3481,6 +3485,27 @@ test('8787 runner binds only a protected read-only file in its own detached rele
   writeInstall();
   run({error:/Expected production/});
   fs.unlinkSync(install);
+  const v2=path.join(service,'admin-v2-8787.json');
+  const external=fs.realpathSync(temporaryDirectory('release-publisher-material-'));
+  const a=path.join(external,'authorization file.json'),b=path.join(external,'trust.json');
+  for(const file of [a,b])fs.writeFileSync(file,JSON.stringify({name:path.basename(file)}),{mode:0o600});
+  const data={trustSha256:digest(b),authorizationFile:a,trustFile:b,authorizationSha256:digest(a)};
+  const writeV2=value=>fs.writeFileSync(v2,typeof value==='string'?value:JSON.stringify(value),{mode:0o600});
+  writeV2(data);
+  run({conflict:{EXPECTED_V2_FILE:a,EXPECTED_V2_SHA256:digest(a),EXPECTED_TRUST_FILE:b,EXPECTED_TRUST_SHA256:digest(b)}});
+  run({port:8788});run({dir:root});
+  run({conflict:{RELEASE_PUBLISHER_ADMIN_V2_FILE:a},error:/Conflicting inherited/});
+  run({conflict:{RELEASE_PUBLISHER_ADMIN_TRUST_SHA256:digest(b)},error:/Conflicting inherited/});
+  writeInstall();run({error:/Conflicting admin bindings/});fs.unlinkSync(install);
+  for(const value of [{...data,extra:true},{...data,authorizationFile:undefined},
+    JSON.stringify(data).replace('"trustFile"','"authorizationFile"')]){
+   writeV2(value);run({error:/admin v2 fields/});
+  }
+  writeV2({...data,trustSha256:digest(b).toUpperCase()});run({error:/digest mismatch/});
+  writeV2({...data,authorizationFile,authorizationSha256:digest(authorizationFile)});run({error:/external/});
+  writeV2(data);
+  fs.writeFileSync(b,'different');run({error:/digest mismatch/});
+  fs.unlinkSync(v2);
   fs.writeFileSync(binding,json,{mode:0o600});
   git('-C',runtime,'checkout','-qb','fixture-branch');
   run({error:/installed detached release/});
