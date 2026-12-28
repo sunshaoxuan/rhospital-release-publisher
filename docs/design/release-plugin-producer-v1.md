@@ -319,3 +319,26 @@ stdout 只返回 JSON，精确回显 protocol、requestId、action、target、mo
 | admin-health | deploymentId、imageId、artifactSha256、service、port、health、status。以实际运行实例和实测 HTTP 结果核对声明 |
 
 topology 使用前述八项或显式 admin-install/v2 完整证据结构，预检与部署各自验证。归档解析、镜像内制品核对和现场事实由受信驱动负责。处理归档须拒绝绝对路径、逃逸、链接和设备条目。发布器不会解包，检查工作树文件集合、Git blob、归档字节与逐步回执。正式 admin-release/v2 使用 artifactSha256，不伪造 jarSha256。同一不可变镜像在留存正式成功记录中的摘要必须一致。健康不符、身份不明或写入后失去证据均进入人工复核。
+
+## 既有后台独立源交接 reviewed-handover/v1
+
+[完整字段示例](admin-handover.example.json)配合[独立源三份声明](admin-source-v2.example.json)使用。示例已过期，公钥、签名和证据为无效占位值。仅适用于既有服务。普通 v2、首装和 v1 不享有交接权限。无自动覆盖、迁移或回滚。
+
+**候选与审批。** 新源 execution.baseline 必须精确为 reviewed-handover/v1，沿用原六步、禁止迁移、rollback 为 stop。新仓无旧仓 Git 祖先，影响评估覆盖候选整树，排除 release/release-impact.json 自身，插件仍覆盖全部输入。普通 HTTP 请求及本机持有证明不变。受保护 admin-environment/v2 授权增加 handoverId，firstInstall 为 false，previous 为旧运行实证的 service、environment、instanceId、imageId、artifactSha256，不能拿旧提交或标签推定。imageId 为不可变 sha256 标识，旧制品摘要取运行实例真实文件。
+
+**独立信任文件。** 另由可信运维固定 trust 的路径和原始 SHA256。approverKey 与 observerKey 为不同的 Ed25519 公钥，DER SPKI 标准 Base64，collector 是外部受保护 .cjs，collectorSha256 为原始摘要。签名消息为对象递归按键升序、数组保序、JSON.stringify 紧凑 UTF-8 的 SHA256 小写十六进制字符串的 64 个 ASCII 字节。用 Ed25519 直接签名，signature 为 128 位小写十六进制。审批签 approval，实测签 body。两把私钥均不得进入应用、发布器材料、执行驱动或 HTTP。独立采集器应由受控签名服务持钥，只对真实观测签名。不得由发布驱动提供实测结果。
+
+| approval 字段 | 必须精确绑定的事实 |
+| --- | --- |
+| protocol、id、reviewer、issuedAt、expiresAt | 协议名、与 handoverId 相同的独立随机 32 字节十六进制值、审核人标识、UTC 毫秒起止时间。起点含、终点不含，另验当前授权有效期 |
+| authorizationDigest、sourceId、candidate、tree、image、artifactSha256 | 授权文件原始 SHA256、origin 字符串 SHA256、新仓完整提交及树、完整镜像标签、部署前已独立核定的归档原始 SHA256 |
+| previous、retiredDriverSha256、collectorSha256、observerKey | 旧运行五项身份、退役驱动摘要、独立采集程序摘要和公钥。采集器、新驱动和退役驱动摘要互异 |
+| historyDigest、historyBytesSha256、markerDigest | 完整原始历史数组的规范摘要、原始文件字节摘要、旧首装占用文件原始摘要。无占用必须为 null，有占用必须关联已完成的正式首装预览 |
+| decisions | 按原数组顺序逐条列出所有正式后台 v1 记录。id 与 status 保持原值，recordDigest 为整条记录规范摘要，disposition 为明确处置，evidenceSha256 为独立复核材料原始摘要。每份非空材料与 trust 同目录，文件名为该摘要加 .review |
+| conflicts | 按镜像首次出现顺序列出全部矛盾。统计旧正式记录中每个已知 imageId 的 jarSha256，再纳入 previous 的运行制品摘要。每个多摘要镜像对应一个对象，digests 去重并按升序排列。无冲突也必须给空数组 |
+
+处置值逐条固定。EXECUTED 为 retired，ERROR 和 CANCELLED 为 verified-no-pending，RECOVERY_REQUIRED 为 resolved，ROLLED_BACK 为 verified-restored。后续成功不能消除早期未决。缺少独立处置证明、未知或在途状态、INTERRUPTED、无成功历史、标识重复、来源不清、冲突漏项均拒绝。旧镜像与旧运行实例镜像的全部 ID 禁止作为新源镜像复用。受审历史只作为隔离证据，不充当部署基线。
+
+**独立运行采集。** 计划仅做静态核对。执行时，在 Source 前、部署前和健康后分别以 before、deploy、after 调用独立采集器。Node 直接启动，工作目录为采集器所在目录，不传授权、驱动参数、预期镜像、预期制品、实例或凭据。stdin 为示例 observationRequest，approvalDigest 为 approval 的规范摘要，challenge 为每次新生成的 32 字节随机十六进制。stdout 仅含 body 与 signature，限 16 KiB，15 秒。body 回显 protocol、approvalDigest、phase、challenge，另含 observedAt、runtime、deploymentId。时间须在本次调用窗口和批准期内。前两次 runtime 严格等于 previous 且 deploymentId 为 null。末次要求相同环境与服务、不同的实测实例、实际新镜像 ID、核定新制品摘要及本次部署身份。采集须直接读取受控运行环境，缺少独立身份、不可读取制品或多实例不明确均失败。自报 PASS 无效。
+
+**部署约束。** 仅交接的 admin-deploy 输入新增 guard，含 approvalDigest、完整第二次签名响应的规范摘要 observationDigest 和 expected 旧运行五项身份。新受信驱动必须在环境互斥区内对真实当前实例逐项比较后才可替换，漂移时拒绝。部署 evidence 额外回传相同 guard。新制品必须与预核定值相同。成功 admin-release/v2 回执另含 handover.approvalDigest 和按序三份 observations。后续同源升级恢复普通提交基线，仍校验交接边界、原始档案、签名和同源前序链，不会重新赋予跨源权限。

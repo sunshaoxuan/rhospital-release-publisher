@@ -1,3 +1,7 @@
+const trustFile=process.env.RELEASE_PUBLISHER_ADMIN_TRUST_FILE;
+const trustPin=process.env.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256;
+delete process.env.RELEASE_PUBLISHER_ADMIN_TRUST_FILE;
+delete process.env.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256;
 const independentFile=process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE;
 const independentPin=process.env.RELEASE_PUBLISHER_ADMIN_V2_SHA256;
 delete process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE;
@@ -94,8 +98,8 @@ function boundInstallEnvironment() {
 const installEnv = boundInstallEnvironment();
 const independentAdmin=require('./src/adminSourceV2');
 if (installEnv && independentFile!==undefined) throw Error('独立后台与受管首装授权冲突');
-const independentEnv=independentFile===undefined && independentPin===undefined ? null :
-  independentAdmin.bind(process.env,independentFile,independentPin);
+const independentEnv=independentFile===undefined && independentPin===undefined && trustFile===undefined && trustPin===undefined ? null :
+  independentAdmin.bind(process.env,independentFile,independentPin,trustFile,trustPin);
 function independentRequest(body){
   return independentAdmin.selected(body,independentEnv || process.env);
 }
@@ -483,7 +487,8 @@ function readBody(req) {
 
 function adminConfig(config) {
   const history = readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER);
-  const last = require('./src/adminRelease').latest(history);
+  const trust=independentAdmin.trustFor(independentEnv);
+  const last = trust?.active && !require('./src/adminHandover').preserved(history) ? independentAdmin.prior(history,trust.p.sourceId,trust) : adminRelease.latest(history,null,trust);
   if(independentEnv)return {releaseTarget:'admin',adminProtocol:independentAdmin.protocol,
     appTag:last?.appTag||'',lastAdminCommit:last?.releaseCommit||'',adminAuthorizationConfigured:true};
   const appTag = last?.appTag || '';

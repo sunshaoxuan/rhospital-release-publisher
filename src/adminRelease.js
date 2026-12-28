@@ -249,7 +249,10 @@ function validArtifact(r) {
   const key=r.protocol==='admin-release/v2'?'artifactSha256':'jarSha256';
   return typeof r[key]==='string' && digest.test(r[key]) && !Object.hasOwn(r,key==='jarSha256'?'artifactSha256':'jarSha256');
 }
-function latest(history,candidate) {
+function latest(history,candidate,trust) {
+  const crossing=require('./adminHandover');
+  const all=history;
+  history=crossing.partition(all,trust,candidate);
   requireAdmin(!history.some(h=>h.id==='history-read-error'),'历史不可读');
   const entry = history.find(h => h.releaseTarget === 'admin' && h.dryRun === false &&
     ['EXECUTED','RECOVERY_REQUIRED','INTERRUPTED'].includes(h.status));
@@ -263,17 +266,21 @@ function latest(history,candidate) {
     Array.isArray(entry.completedStepKeys) && entry.completedStepKeys.includes('admin-health'),
     '上次后台发布待复核或缺少完整成功身份');
   if (r.protocol==='admin-release/v2') {
+    const reviewed=r.baseline===crossing.baseline;
     requireAdmin([r.sourceId,r.planDigest,r.authorizationDigest,r.executionDigest,r.manifestDigest].every(x=>typeof x==='string' && digest.test(x)) &&
       same(entry.completedStepKeys,fixed) && same(r.actions?.map(a=>a.action),fixed) &&
       r.source?.sourceId===r.sourceId && r.source.tree===r.tree && r.source.manifestDigest===r.manifestDigest &&
       r.source.checks?.length && r.source.checks.every(c=>c.state==='PASS') &&
-      r.firstInstall===(r.baseline===null) && (r.firstInstall || sha.test(r.baseline)) &&
+      r.firstInstall===(r.baseline===null) && (r.firstInstall || reviewed || sha.test(r.baseline)) &&
       validTopology(r.topology,true) && same(r.topology,r.preflight?.topology) &&
       r.preflight.backupReady===true && r.preflight.ledgerClean===true &&
       (r.firstInstall?r.preflight.instanceAbsent===true && r.preflight.residueAbsent===true && r.preflight.previous===null:
+        reviewed?same(r.preflight.previous,trust.p.previous):
         r.preflight.previous?.sourceId===r.sourceId && r.preflight.previous.commit===r.baseline) &&
       r.deploymentId && r.deploymentId===r.actions.find(x=>x.action==='admin-deploy').requestId &&
       same(r.deploy,{deploymentId:r.deploymentId,topology:r.topology,exclusiveCreated:r.firstInstall,
+        ...(reviewed?{guard:{approvalDigest:trust.approvalDigest,observationDigest:hash(r.handover.observations[1]),
+          expected:trust.p.previous}}:{}),
         imageId:r.imageId,artifactSha256:r.artifactSha256}) &&
       r.runtime?.service===service && Number.isInteger(r.runtime.status) && r.runtime.status>=200 && r.runtime.status<300 &&
       same(r.health,{...r.runtime,deploymentId:r.deploymentId,imageId:r.imageId,artifactSha256:r.artifactSha256}),

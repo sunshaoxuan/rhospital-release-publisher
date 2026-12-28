@@ -6,6 +6,7 @@ const {git,text,manifest}=require('./changeValidationGit');
 const {hash}=require('./changeValidationReceipts');
 const {validatePlugin,regular,pluginPath}=require('./releasePlugin');
 const admin=require('./adminRelease');
+const crossing=require('./adminHandover');
 const {fields,same,requireAdmin:check}=admin;
 const protocol='admin-execution/v2';
 const pin=Symbol('protected admin source');
@@ -25,7 +26,7 @@ function outside(root,file) {
   return relative.startsWith('..'+path.sep) || path.isAbsolute(relative);
 }
 // The service removes these values before starting Git or any child.
-function bind(env,file,expected) {
+function bind(env,file,expected,trustFile,trustPin) {
   check(!env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION && !env.RELEASE_PUBLISHER_ADMIN_PREVIEW &&
     !env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN && digest(expected),'独立源授权冲突或未固定');
   const read=()=>{
@@ -33,7 +34,7 @@ function bind(env,file,expected) {
     check(process.platform==='win32' || !(fs.statSync(file).mode&0o077),'授权只可由受信账户读取');
     check(hash(bytes)===expected,'独立源授权漂移');
     const a=JSON.parse(bytes.toString('utf8'));
-    fields(a,'protocol target mode root origin candidate tree tag previous firstInstall driver driverSha256 expiresAt topology nonce');
+    fields(a,'protocol target mode root origin candidate tree tag previous firstInstall driver driverSha256 expiresAt topology nonce'+(Object.hasOwn(a,'handoverId')?' handoverId':''));
     check(a.protocol==='admin-environment/v2' && a.target==='admin' && a.mode==='production' &&
       sha(a.candidate) && sha(a.tree) && typeof a.tag==='string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/.test(a.tag) &&
       digest(a.nonce) && typeof a.expiresAt==='string' && Date.parse(a.expiresAt)>Date.now() &&
@@ -51,7 +52,8 @@ function bind(env,file,expected) {
       (path.isAbsolute(a.origin) && fs.realpathSync(a.origin)===a.origin && /^rhospital-admin(?:\.git)?$/.test(path.basename(a.origin)))) &&
       text(root,'remote','get-url','--all','origin')===a.origin &&
       text(root,'config','--get-all','remote.origin.url')===a.origin,'独立 Git 来源不匹配');
-    return {a,bytes,sourceId:hash(a.origin),authorizationDigest:expected};
+    const trust=crossing.load(trustFile,trustPin,a,file,[path.resolve(__dirname,'..'),env.RHOSPITAL_PROJECT_ROOT]);
+    return {a,bytes,sourceId:hash(a.origin),authorizationDigest:expected,trust};
   };
   read();
   return Object.defineProperty({...env},pin,{value:read});
@@ -103,8 +105,14 @@ function validateSpec(spec,plugin,files) {
   check(plugin.coverage.every(rule=>rule.paths.every(p=>files.has(p)) &&
     rule.prefixes.every(p=>[...files.keys()].some(f=>f.startsWith(p)))),'独立源覆盖包含未知路径');
 }
-function prior(history,sourceId) {
-  const last=admin.latest(history);
+function trustFor(env){return env?.[pin]?.().trust;}
+function prior(history,sourceId,trust) {
+  if(trust?.active){
+    crossing.review(history,trust.p);
+    return null;
+  }
+  const last=admin.latest(history,null,trust);
+  history=crossing.partition(history,trust);
   const official=history.filter(h=>h.releaseTarget==='admin' && h.dryRun!==true);
   check(official.every(h=>h.adminReceipt?.sourceId===sourceId &&
     h.adminReceipt.protocol==='admin-release/v2' && h.adminReceipt.mode==='production'),
@@ -112,19 +120,19 @@ function prior(history,sourceId) {
   for(const entry of official){
     check(['EXECUTED','ERROR','CANCELLED','RECOVERY_REQUIRED','INTERRUPTED'].includes(entry.status) &&
       entry.dryRun===false,'未知后台历史状态');
-    if(entry.status==='EXECUTED')admin.latest([entry]);
+    if(entry.status==='EXECUTED' && entry.adminReceipt.baseline!==crossing.baseline)admin.latest([entry]);
   }
   check(last || !official.length,'存在后台历史，禁止重新首装');
   return last;
 }
 function plan(env,request,history,assess,execute=false) {
   fields(request,'releaseTarget adminProtocol gitCommit appTag dryRun includeStackDeploy'+(execute?' planDigest':''));
-  const {a,sourceId,authorizationDigest}=env[pin]();
+  const {a,sourceId,authorizationDigest,trust}=env[pin]();
   const {root,candidate:commit,tree}=a;
   check(selected(request,env) && request.gitCommit===commit && request.appTag===a.tag &&
     request.dryRun===false && request.includeStackDeploy===true,'请求与独立候选不符');
-  const last=prior(history,sourceId),baseline=last?.releaseCommit||null;
-  check(same(a.previous,last?{sourceId,commit:baseline,image:last.imageTag,imageId:last.adminReceipt.imageId,
+  const last=prior(history,sourceId,trust),baseline=last?.releaseCommit||null;
+  check(same(a.previous,trust?.active?trust.p.previous:last?{sourceId,commit:baseline,image:last.imageTag,imageId:last.adminReceipt.imageId,
     artifactSha256:last.adminReceipt.artifactSha256}:null) &&
     !history.some(h=>h.releaseTarget==='admin' && h.dryRun===false && h.appTag===a.tag),'独立基线、版本或授权不符');
   check(text(root,'ls-remote','--exit-code','origin','refs/heads/master')===commit+'\trefs/heads/master' &&
@@ -141,7 +149,7 @@ function plan(env,request,history,assess,execute=false) {
   const read=file=>JSON.parse(git(root,['cat-file','blob',commit+':'+file]).toString('utf8'));
   const spec=read(specPath),plugin=read(pluginFile);
   validateSpec(spec,plugin,files);
-  check(!names.has(spec.build.artifact.toLowerCase()) && spec.baseline===baseline,'产物已存在或声明基线不符');
+  check(!names.has(spec.build.artifact.toLowerCase()) && spec.baseline===(trust?.active?crossing.baseline:baseline),'产物已存在或声明基线不符');
   const diff=baseline?git(root,['diff','--no-renames','--name-only','-z',baseline,commit]).toString().split('\0').filter(Boolean):[...files.keys()];
   const changedPaths=diff.filter(p=>p!==impact).map(safe);
   const analysis={targetCommit:commit,gitBranch:'origin/master',changedTargets:['admin'],targets:{admin:{
@@ -150,13 +158,13 @@ function plan(env,request,history,assess,execute=false) {
   const assessment=assess(root,commit,analysis,'admin',[],ids);
   check(assessment.databaseImpact==='none' && same(assessment.requiredChecks.map(c=>c.stepKey).sort(),
     [...spec.steps,...ids].sort()),'独立影响声明或检查不完整');
-  const planDigest=hash({authorizationDigest,history,sourceId,commit,tree,spec,plugin,assessment});
+  const planDigest=hash({approvalDigest:trust?.approvalDigest,authorizationDigest,history,sourceId,commit,tree,spec,plugin,assessment});
   if(execute)check(request.planDigest===planDigest,'独立后台预览已漂移');
   const result={releaseTarget:'admin',releaseTargetLabel:'管理后台',adminProtocol:protocol,planDigest,
     appTag:a.tag,gitCommit:commit,gitBranch:'origin/master',imageTag:admin.service+':'+a.tag,
     dryRun:false,includeStackDeploy:true,changeAnalysis:analysis,config:{sourceId,tree,releaseImpactAssessment:assessment,
       build:spec.build,runtime:spec.runtime},steps:spec.steps.map(key=>({key,title:key,status:'pending',logs:[]}))};
-  return {result,a,files,spec,plugin,sourceId,authorizationDigest};
+  return {result,a,files,spec,plugin,sourceId,authorizationDigest,trust};
 }
 
 function inspect(root,binding,artifactExpected) {
@@ -193,7 +201,9 @@ function inspect(root,binding,artifactExpected) {
 async function execute(root,env,request,readHistory,assess,options) {
   const initial=readHistory();
   const binding=plan(env,request,initial,assess,true);
-  const {a,spec,plugin,sourceId,authorizationDigest,result:p}=binding;
+  const {a,spec,plugin,sourceId,authorizationDigest,result:p,trust}=binding;
+  const active=trust?.active;
+  const denied=active?crossing.review(initial,trust.p):null;
   const {jobId,publisherRoot}=options;
   check(typeof jobId==='string' && /^[0-9]+-[a-f0-9]+$/.test(jobId) &&
     root===path.resolve(publisherRoot,'.release-worktrees',jobId),'必须使用受管任务工作树');
@@ -201,6 +211,7 @@ async function execute(root,env,request,readHistory,assess,options) {
     authorizationDigest,planDigest:p.planDigest,commit:a.candidate,tree:a.tree,image:p.imageTag,
     baseline:spec.baseline,firstInstall:a.firstInstall,topology:a.topology,actions:[],runtime:spec.runtime,
     build:spec.build,manifestDigest:hash(plugin),executionDigest:hash(spec)};
+  if(active)receipt.handover={approvalDigest:trust.approvalDigest,observations:[]};
   const logs=[],completedStepKeys=[];
   let writing=false,current;
   const result=status=>({status,plan:p,logs,completedStepKeys,adminReceipt:receipt,recoveryBoundaryEntered:writing});
@@ -208,10 +219,18 @@ async function execute(root,env,request,readHistory,assess,options) {
     options.signal?.throwIfAborted();
     env[pin]();
     const h=readHistory();
-    admin.latest(h,receipt.imageId?receipt:null);
+    if(active){
+      check(!denied.has(receipt.imageId),'旧镜像身份禁止复用');
+      crossing.live(trust.p);
+    }else admin.latest(h,receipt.imageId?receipt:null,trust);
     check(same(h,initial),'独立后台历史漂移');
   }
   try{
+    if(active){
+      verify();
+      options.consume(trust);
+      receipt.handover.observations.push(await crossing.observe(trust,'before',receipt,options.signal));
+    }
     for(const step of p.steps){
       current=step;
       const action=step.key,requestId=crypto.randomUUID();
@@ -219,8 +238,10 @@ async function execute(root,env,request,readHistory,assess,options) {
       step.status='running';
       if(action==='admin-deploy'){
         plan(env,request,readHistory(),assess,true);
-        options.reserve();
-        writing=true;
+        if(!active){
+          options.reserve();
+          writing=true;
+        }
       }
       options.onProgress?.({...result('RUNNING'),currentStepKey:action,currentStepTitle:step.title});
       verify();
@@ -231,6 +252,17 @@ async function execute(root,env,request,readHistory,assess,options) {
         ...(action==='admin-source'?{plugin}:{}),artifactSha256:receipt.artifactSha256,
         imageId:receipt.imageId,deploymentId:receipt.deploymentId};
       verify();
+      if(active && action==='admin-deploy'){
+        const obs=await crossing.observe(trust,'deploy',receipt,options.signal);
+        receipt.handover.observations.push(obs);
+        input.guard={approvalDigest:trust.approvalDigest,observationDigest:hash(obs),expected:a.previous};
+        verify();
+        check(Date.now()-Date.parse(obs.body.observedAt)<=15000,'交接实证过期');
+        options.reserve();
+        writing=true;
+        options.onProgress?.({...result('RUNNING'),currentStepKey:action,currentStepTitle:step.title});
+        crossing.live(trust.p);
+      }
       const e=await admin.invoke(a,root,input,options.signal);
       const artifact=inspect(root,binding,!!receipt.artifactSha256 || action==='admin-package');
       if(action!=='admin-package')check(artifact===receipt.artifactSha256,'驱动修改了制品');
@@ -243,6 +275,7 @@ async function execute(root,env,request,readHistory,assess,options) {
           break;
         case 'admin-package':
           exact({artifact:spec.build.artifact,artifactSha256:artifact});
+          if(active)check(artifact===trust.p.artifactSha256,'站点归档与预核定摘要不符');
           receipt.artifactSha256=artifact;
           break;
         case 'admin-image':
@@ -257,6 +290,7 @@ async function execute(root,env,request,readHistory,assess,options) {
           break;
         case 'admin-deploy':
           exact({deploymentId:requestId,topology:a.topology,exclusiveCreated:a.firstInstall,
+            ...(active?{guard:input.guard}:{}),
             imageId:receipt.imageId,artifactSha256:artifact});
           receipt.deploymentId=requestId;
           receipt.deploy=e;
@@ -264,6 +298,7 @@ async function execute(root,env,request,readHistory,assess,options) {
         case 'admin-health':
           exact({deploymentId:receipt.deploymentId,imageId:receipt.imageId,artifactSha256:artifact,...spec.runtime});
           receipt.health=e;
+          if(active)receipt.handover.observations.push(await crossing.observe(trust,'after',receipt,options.signal));
           receipt.healthy=true;
           break;
         default: throw Error('未授权步骤');
@@ -277,9 +312,9 @@ async function execute(root,env,request,readHistory,assess,options) {
     }
     return result('EXECUTED');
   }catch(error){
-    current.status='failed';
+    if(current)current.status='failed';
     logs.push(error.message);
     return result(writing?'RECOVERY_REQUIRED':options.signal?.aborted?'CANCELLED':'ERROR');
   }
 }
-module.exports={bind,selected,source,caller,plan,prior,execute,protocol};
+module.exports={trustFor,bind,selected,source,caller,plan,prior,execute,protocol};

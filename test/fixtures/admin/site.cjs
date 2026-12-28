@@ -19,13 +19,20 @@ switch(action){
   evidence={artifact:q.build.artifact,artifactSha256:hash('synthetic site '+commit)};break;
  case 'admin-image':
   evidence={image,imageId:'sha256:'+hash('image '+commit),artifactSha256};
+  if(fault==='reuse')evidence.imageId='sha256:'+'b'.repeat(64);
   if(fault==='digest')evidence.artifactSha256='0'.repeat(64);
   if(fault==='drift')fs.appendFileSync(q.build.artifact,'changed');
   break;
  case 'admin-preflight':
   evidence={topology,previous,backupReady:true,ledgerClean:true,...(firstInstall?{instanceAbsent:true,residueAbsent:true}:{})};break;
  case 'admin-deploy':
-  evidence={deploymentId:requestId,topology,exclusiveCreated:firstInstall,imageId,artifactSha256};break;
+  if(q.guard){
+   const file=path.join(__dirname,'runtime.json'),runtime=JSON.parse(fs.readFileSync(file));
+   if(hash(q.guard.expected)!==hash(runtime))process.exit(4);
+   fs.writeFileSync(file,JSON.stringify({...runtime,instanceId:'site-new',imageId,artifactSha256,deploymentId:requestId}));
+  }
+  evidence={deploymentId:requestId,topology,exclusiveCreated:firstInstall,imageId,artifactSha256,
+    ...(q.guard && fault!=='guard'?{guard:q.guard}:{})};break;
  case 'admin-health':
   evidence={deploymentId,imageId,artifactSha256,...q.runtime};
   if(fault==='health')evidence.status=500;
