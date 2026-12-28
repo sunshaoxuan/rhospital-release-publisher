@@ -1,3 +1,11 @@
+const trustFile=process.env.RELEASE_PUBLISHER_ADMIN_TRUST_FILE;
+const trustPin=process.env.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256;
+delete process.env.RELEASE_PUBLISHER_ADMIN_TRUST_FILE;
+delete process.env.RELEASE_PUBLISHER_ADMIN_TRUST_SHA256;
+const independentFile=process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE;
+const independentPin=process.env.RELEASE_PUBLISHER_ADMIN_V2_SHA256;
+delete process.env.RELEASE_PUBLISHER_ADMIN_V2_FILE;
+delete process.env.RELEASE_PUBLISHER_ADMIN_V2_SHA256;
 // Consume the runner pin before Git, diagnostics or any target can inherit it.
 const installPin = process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN;
 delete process.env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN;
@@ -88,7 +96,15 @@ function boundInstallEnvironment() {
   return adminRelease.installEnvironment(process.env,serviceDir,installPin);
 }
 const installEnv = boundInstallEnvironment();
+const independentAdmin=require('./src/adminSourceV2');
+if (installEnv && independentFile!==undefined) throw Error('独立后台与受管首装授权冲突');
+const independentEnv=independentFile===undefined && independentPin===undefined && trustFile===undefined && trustPin===undefined ? null :
+  independentAdmin.bind(process.env,independentFile,independentPin,trustFile,trustPin);
+function independentRequest(body){
+  return independentAdmin.selected(body,independentEnv || process.env);
+}
 function requestEnvironment(body) {
+  if(independentRequest(body))return independentEnv;
   return installEnv && body.releaseTarget==='admin' && body.adminFirstInstall===true ? installEnv : process.env;
 }
 let adminJobStoreUncertain = false;
@@ -263,10 +279,11 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/changes' && req.method === 'POST') {
       const body = await readBody(req);
       assertPublisherActionReady();
-      return sendJson(res, 200, analyzeReleaseChanges(projectRoot, body, process.env));
+      return sendJson(res, 200, analyzeReleaseChanges(projectRoot, body, requestEnvironment(body)));
     }
     if (pathname === '/api/plan' && req.method === 'POST') {
       const body = await readBody(req);
+      independentRequest(body);
       if (Object.hasOwn(body,'adminReadOnlyPreview')) {
         assertPublisherActionReady({readOnly:true});
         if (requestUrl.search) throw Error('后台只读预览只提供完整响应');
@@ -289,6 +306,10 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/execute' && req.method === 'POST') {
       const body = await readBody(req);
       assertPublisherActionReady();
+      if(independentRequest(body)){
+        if(req.url!=='/api/execute')throw Error('独立后台仅接受完整执行入口');
+        independentAdmin.caller(req,body,independentEnv);
+      }
       if (installEnv && body.adminFirstInstall===true) {
         if (req.url!=='/api/execute') throw Error('受管首装必须使用完整执行入口');
         adminRelease.assertInstallCaller(req,body,installEnv);
@@ -466,7 +487,10 @@ function readBody(req) {
 
 function adminConfig(config) {
   const history = readReleaseHistory(projectRoot,Number.MAX_SAFE_INTEGER);
-  const last = require('./src/adminRelease').latest(history);
+  const trust=independentAdmin.trustFor(independentEnv);
+  const last = trust?.active && !require('./src/adminHandover').preserved(history) ? independentAdmin.prior(history,trust.p.sourceId,trust) : adminRelease.latest(history,null,trust);
+  if(independentEnv)return {releaseTarget:'admin',adminProtocol:independentAdmin.protocol,
+    appTag:last?.appTag||'',lastAdminCommit:last?.releaseCommit||'',adminAuthorizationConfigured:true};
   const appTag = last?.appTag || '';
   return {...config,appTag,imageTag:last?.imageTag || '',suggestedTag:proposeNextTag(appTag),
     lastAdminCommit:last?.releaseCommit || '',adminAuthorizationConfigured:Boolean(process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)};
@@ -487,6 +511,11 @@ function assertReadOnlyIdle() {
 }
 
 function prepareReleaseRequest(body, enforceChangedTarget) {
+  if(independentRequest(body)){
+    assertFirstJobsClear();
+    if(enforceChangedTarget)createPlan(projectRoot,body,independentEnv,'request');
+    return body;
+  }
   require('./src/adminRelease').validateFirstRequest(body);
   if (body.releaseTarget==='admin' && body.dryRun!==true && process.env.RELEASE_PUBLISHER_ADMIN_PREVIEW)
     throw Error('当前后台仅允许独立只读预览');
@@ -506,7 +535,7 @@ function prepareReleaseRequest(body, enforceChangedTarget) {
   }
   if (enforceChangedTarget && body.releaseTarget !== 'forum' && body.dryRun === false
       && !/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('正式执行请在提交列表选择预览中的完整 master 提交');
-  const analysis = analyzeReleaseChanges(projectRoot, body, process.env);
+  const analysis = analyzeReleaseChanges(projectRoot, body, requestEnvironment(body));
   if (enforceChangedTarget && body.releaseTarget === 'forum' && body.releaseChangedOnly !== false) {
     assertReleaseTargetChanged(analysis, body.releaseTarget || 'game', body.forumImageMode || 'build');
   }
@@ -567,18 +596,26 @@ function createExecutionJob(body) {
 }
 
 async function runExecutionJobInIsolatedWorktree(job, body, controller, createdAt, lease, reservation) {
+  let checkout;
+  let sourceRoot=projectRoot;
   let executionRoot = '';
   let sourceSetupLog = '';
   try {
+    if(Object.hasOwn(body,'adminProtocol')){
+      independentRequest(body);
+      checkout=require('./src/releaseWorktree').isolatedGit;
+      sourceRoot=independentAdmin.source(independentEnv);
+      createPlan(sourceRoot,body,independentEnv,'request');
+    }
     executionRoot = await createReleaseWorktree(
-      projectRoot,
+      sourceRoot,
       publisherRepositoryRoot,
       job.id,
-      body.gitCommit
+      body.gitCommit,checkout
     );
     sourceSetupLog = `隔离发布工作树已创建: ${executionRoot}`;
     Object.assign(job, {
-      sourceProjectRoot: projectRoot,
+      sourceProjectRoot: sourceRoot,
       executionProjectRoot: executionRoot,
       logs: (job.logs || []).concat(sourceSetupLog),
       updatedAt: new Date().toISOString()
@@ -591,7 +628,12 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       job.updatedAt = new Date().toISOString();
       return;
     }
-    const result = await executePlan(executionRoot, body, body.adminFirstInstall ? requestEnvironment(body) : process.env, {
+    const result = await executePlan(executionRoot, body, checkout || body.adminFirstInstall ? requestEnvironment(body) : process.env, {
+      jobId:job.id,publisherRoot:publisherRepositoryRoot,
+      checkOwner(){
+        const owner=JSON.parse(fs.readFileSync(path.join(publisherOperationLock,'owner.json'),'utf8'));
+        if(owner.token!==lease.owner.token || owner.kind!=='job' || owner.pid!==process.pid)throw Error('后台任务锁漂移');
+      },
       adminReservation:reservation,
       signal: controller.signal,
       onProgress(progress) {
@@ -602,7 +644,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
           ...progress,
           id: job.id,
           createdAt,
-          sourceProjectRoot: projectRoot,
+          sourceProjectRoot: sourceRoot,
           executionProjectRoot: executionRoot,
           logs: [sourceSetupLog].concat(progress.logs || []),
           updatedAt: new Date().toISOString()
@@ -614,7 +656,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       ...result,
       id: job.id,
       createdAt,
-      sourceProjectRoot: projectRoot,
+      sourceProjectRoot: sourceRoot,
       executionProjectRoot: executionRoot,
       logs: [sourceSetupLog].concat(result.logs || []),
       updatedAt: new Date().toISOString()
@@ -631,7 +673,8 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
     try {
     if (executionRoot) {
       try {
-        await removeReleaseWorktree(projectRoot, publisherRepositoryRoot, job.id);
+        if(checkout)await removeReleaseWorktree(sourceRoot, publisherRepositoryRoot, job.id,checkout);
+        else await removeReleaseWorktree(projectRoot, publisherRepositoryRoot, job.id);
         job.logs = (job.logs || []).concat('隔离发布工作树已清理');
         job.executionProjectRoot = '';
       } catch (cleanupError) {

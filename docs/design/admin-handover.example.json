@@ -1,0 +1,178 @@
+{
+  "execution": {
+    "protocol": "admin-execution/v2",
+    "target": "admin",
+    "baseline": "reviewed-handover/v1",
+    "steps": [
+      "admin-source",
+      "admin-package",
+      "admin-image",
+      "admin-preflight",
+      "admin-deploy",
+      "admin-health"
+    ],
+    "build": {
+      "kind": "site-archive",
+      "artifact": "context/site.tar.gz",
+      "dockerfile": "context/Dockerfile",
+      "context": "context"
+    },
+    "runtime": {
+      "service": "hospital-admin",
+      "port": 8080,
+      "health": "/ready",
+      "status": 200
+    },
+    "database": "none",
+    "rollback": "stop"
+  },
+  "authorization": {
+    "protocol": "admin-environment/v2",
+    "target": "admin",
+    "mode": "production",
+    "root": "C:\\managed\\rhospital-admin",
+    "origin": "https://example.invalid/org/rhospital-admin.git",
+    "candidate": "1111111111111111111111111111111111111111",
+    "tree": "2222222222222222222222222222222222222222",
+    "tag": "site-001",
+    "previous": {
+      "service": "hospital-admin",
+      "environment": "example-private",
+      "instanceId": "old-instance",
+      "imageId": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "artifactSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "firstInstall": false,
+    "driver": "C:\\protected\\site.cjs",
+    "driverSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "expiresAt": "2000-01-01T00:00:00.000Z",
+    "topology": {
+      "sameExistingEnvironment": true,
+      "separateContainers": true,
+      "internalNetwork": true,
+      "sameDatabase": true,
+      "requiredResourcesReachable": true,
+      "noNewEnvironment": true,
+      "databasePortsPrivate": true,
+      "resourcePortsPrivate": true
+    },
+    "nonce": "0000000000000000000000000000000000000000000000000000000000000000",
+    "handoverId": "66a0acf498240ea61ce3ce698c5a30eb6824242b39695f8689d7c32499c79748"
+  },
+  "trust": {
+    "approverKey": "BASE64_ED25519_REVIEWER_SPKI",
+    "observerKey": "BASE64_ED25519_OBSERVER_SPKI",
+    "collector": "C:\\independent\\observer.cjs",
+    "collectorSha256": "0c3cc38246f3a2d1858df23ad2378a3d0b107cac0fb88f46ad9c480ff8b1f780",
+    "approval": {
+      "protocol": "reviewed-handover/v1",
+      "id": "66a0acf498240ea61ce3ce698c5a30eb6824242b39695f8689d7c32499c79748",
+      "reviewer": "reviewer-01",
+      "issuedAt": "1999-12-31T23:45:00.000Z",
+      "expiresAt": "2000-01-01T00:00:00.000Z",
+      "authorizationDigest": "d509bbcbfbb6b868aa008d7b82c7f97af6d9fa855d5c0a6509c8a9736f678d5b",
+      "sourceId": "9f7fe60b66ed23cba0844d912d39c22107ddaaeeeb6104b65256e8cb9d6b26f1",
+      "candidate": "1111111111111111111111111111111111111111",
+      "tree": "2222222222222222222222222222222222222222",
+      "image": "hospital-admin:site-001",
+      "artifactSha256": "f69c22682a2409c821441587862ca583806b1b13cb6a9aafb85e516200dbc8a1",
+      "historyDigest": "a8d2b3c7315007f87f5e57d533646cff0b4427f0f544e737cb0bede285e00402",
+      "historyBytesSha256": "5a6a517c6976be4ed83c08ef5ffb2cd5ec597bbbb6dd0fd816dd3d54bae55da7",
+      "markerDigest": null,
+      "previous": {
+        "service": "hospital-admin",
+        "environment": "example-private",
+        "instanceId": "old-instance",
+        "imageId": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "artifactSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "decisions": [
+        {
+          "id": "legacy-0",
+          "status": "EXECUTED",
+          "recordDigest": "a28ac0faa228c70cdbb88068d85d95c2b8b2f7fe336dbc5ccd5a0999c521085f",
+          "disposition": "retired",
+          "evidenceSha256": "bf6c3a2ed6b4ef6871992737674c817069e3a734d8eac21238cc6da404959c4b"
+        },
+        {
+          "id": "legacy-1",
+          "status": "ERROR",
+          "recordDigest": "ed003a8f4ae177a3f31344e910a5320c2ece572f8b7860142d7b7c138a2fa850",
+          "disposition": "verified-no-pending",
+          "evidenceSha256": "b025627063c0e16d936da435b5cd0a091c81d3e62d97edc793ef393160f5c321"
+        },
+        {
+          "id": "legacy-2",
+          "status": "CANCELLED",
+          "recordDigest": "9204d2298aa78febd1c83e49fc2dd9eee405ecae9fff13fc8f7a4c8c6807f02b",
+          "disposition": "verified-no-pending",
+          "evidenceSha256": "583d51345b1c9f7fb84909491b75c9599e967e941125a045a3bf1e54bb81cd60"
+        },
+        {
+          "id": "legacy-3",
+          "status": "RECOVERY_REQUIRED",
+          "recordDigest": "553e5c8bab67de9827b84fa3682b692a4ac273542facafc78f25cb64c08498c7",
+          "disposition": "resolved",
+          "evidenceSha256": "e57c47863ae1449538e7067cc057fa789dca63614ffbf34de2405eb59647eef4"
+        },
+        {
+          "id": "legacy-4",
+          "status": "EXECUTED",
+          "recordDigest": "634e98393dc1d37ecbb772f970e07dfc2db28ab6a8efa5840649f7d5e64c6f42",
+          "disposition": "retired",
+          "evidenceSha256": "302844093be8f7baf2886df52b7aed6e5bd7b55710deb4ceab53e4e964368d41"
+        }
+      ],
+      "conflicts": [
+        {
+          "imageId": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "digests": [
+            "6666666666666666666666666666666666666666666666666666666666666666",
+            "7777777777777777777777777777777777777777777777777777777777777777"
+          ]
+        }
+      ],
+      "retiredDriverSha256": "38bb44c41a4a5e9f3461a97f64dc1809135346ecddc0b10443303a6d498fd891",
+      "collectorSha256": "0c3cc38246f3a2d1858df23ad2378a3d0b107cac0fb88f46ad9c480ff8b1f780",
+      "observerKey": "BASE64_ED25519_OBSERVER_SPKI"
+    },
+    "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "observationRequest": {
+    "protocol": "admin-observation/v1",
+    "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
+    "phase": "deploy",
+    "challenge": "8888888888888888888888888888888888888888888888888888888888888888",
+    "environment": "example-private",
+    "service": "hospital-admin"
+  },
+  "observationResponse": {
+    "body": {
+      "protocol": "admin-observation/v1",
+      "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
+      "phase": "deploy",
+      "challenge": "8888888888888888888888888888888888888888888888888888888888888888",
+      "observedAt": "1999-12-31T23:55:00.000Z",
+      "runtime": {
+        "service": "hospital-admin",
+        "environment": "example-private",
+        "instanceId": "old-instance",
+        "imageId": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "artifactSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "deploymentId": null
+    },
+    "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "guard": {
+    "approvalDigest": "faac0fb17e0b9aef1d23aadf7159b6da671371f5a6d4765f39354192a672f231",
+    "observationDigest": "d5d052c0b8f7723060af8a6587a8ba7b41de8f11f053b58ee1e3b330c69aaa7c",
+    "expected": {
+      "service": "hospital-admin",
+      "environment": "example-private",
+      "instanceId": "old-instance",
+      "imageId": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "artifactSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  }
+}

@@ -13,6 +13,13 @@ function runGit(command, args, options) {
 const JOB_ID_PATTERN = /^[0-9]+-[0-9a-f]+$/;
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 
+function isolatedGit(command,args,options) {
+  // Only the publisher's detached, independent source uses this restricted checkout.
+  const env=Object.fromEntries(['PATH','Path','SystemRoot','TEMP','TMP','LANG','HOME'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+  return runGit(command,['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false','-c','core.fsmonitor=false',...args],
+    {...options,env:{...env,GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1'}});
+}
+
 async function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunner = runGit) {
   const safeJobId = validateJobId(jobId);
   const safeCommit = validateCommit(commit);
@@ -26,6 +33,8 @@ async function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, g
   }
 
   fs.mkdirSync(worktreeParent, {recursive: true});
+  if(gitRunner===isolatedGit && (fs.realpathSync(worktreeParent)!==worktreeParent ||
+      fs.lstatSync(worktreePath,{throwIfNoEntry:false})))throw Error('独立工作树目录或占用异常');
   const result = await gitRunner('git', ['worktree', 'add', '--detach', worktreePath, safeCommit], {
     cwd: path.resolve(sourceRoot),
     encoding: 'utf8',
@@ -78,6 +87,7 @@ function validateCommit(commit) {
 }
 
 module.exports = {
+  isolatedGit,
   createReleaseWorktree,
   removeReleaseWorktree
 };

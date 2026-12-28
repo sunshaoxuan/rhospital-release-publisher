@@ -1,0 +1,161 @@
+{
+  "plugin": {
+    "apiVersion": "release-plugin/v1",
+    "pluginId": "admin.site",
+    "target": "admin",
+    "coverage": [
+      {
+        "paths": [
+          "release/publisher/admin.json",
+          "release/publisher/admin-execution.json",
+          "context/Dockerfile",
+          "package.json",
+          "checks/site.test.js",
+          "release/release-impact.json"
+        ],
+        "prefixes": [],
+        "units": [
+          "site.check"
+        ]
+      }
+    ],
+    "units": [
+      {
+        "id": "site.check",
+        "phase": "source",
+        "requires": [
+          "engine-context@1",
+          "node-test@1"
+        ],
+        "inputs": [
+          "release/publisher/admin.json",
+          "release/publisher/admin-execution.json",
+          "context/Dockerfile",
+          "package.json",
+          "checks/site.test.js",
+          "release/release-impact.json"
+        ],
+        "run": {
+          "kind": "node-test",
+          "entrypoints": [
+            "checks/site.test.js"
+          ],
+          "protocol": "tap-v1",
+          "timeoutSeconds": 60
+        }
+      }
+    ],
+    "migrations": []
+  },
+  "execution": {
+    "protocol": "admin-execution/v2",
+    "target": "admin",
+    "baseline": null,
+    "steps": [
+      "admin-source",
+      "admin-package",
+      "admin-image",
+      "admin-preflight",
+      "admin-deploy",
+      "admin-health"
+    ],
+    "build": {
+      "kind": "site-archive",
+      "artifact": "context/site.tar.gz",
+      "dockerfile": "context/Dockerfile",
+      "context": "context"
+    },
+    "runtime": {
+      "service": "hospital-admin",
+      "port": 8080,
+      "health": "/ready",
+      "status": 200
+    },
+    "database": "none",
+    "rollback": "stop"
+  },
+  "impact": {
+    "schemaVersion": 1,
+    "assessmentId": "admin-site-001",
+    "summary": "独立站点单制品与镜像身份核对示例",
+    "targets": {
+      "admin": {
+        "riskLevel": "medium",
+        "codeImpact": "站点与独立后台发布声明一并交付",
+        "databaseImpact": "none",
+        "checklistDecision": "existing-checks-sufficient",
+        "coveredRuntimePaths": [
+          "release/publisher/admin.json",
+          "release/publisher/admin-execution.json",
+          "context/Dockerfile",
+          "package.json",
+          "checks/site.test.js"
+        ],
+        "requiredChecks": [
+          {
+            "stepKey": "admin-source",
+            "reason": "核对本次独立站点交付的声明与证据 admin-source"
+          },
+          {
+            "stepKey": "admin-package",
+            "reason": "核对本次独立站点交付的声明与证据 admin-package"
+          },
+          {
+            "stepKey": "admin-image",
+            "reason": "核对本次独立站点交付的声明与证据 admin-image"
+          },
+          {
+            "stepKey": "admin-preflight",
+            "reason": "核对本次独立站点交付的声明与证据 admin-preflight"
+          },
+          {
+            "stepKey": "admin-deploy",
+            "reason": "核对本次独立站点交付的声明与证据 admin-deploy"
+          },
+          {
+            "stepKey": "admin-health",
+            "reason": "核对本次独立站点交付的声明与证据 admin-health"
+          },
+          {
+            "stepKey": "site.check",
+            "reason": "核对本次独立站点交付的声明与证据 site.check"
+          }
+        ]
+      }
+    }
+  },
+  "authorization": {
+    "protocol": "admin-environment/v2",
+    "target": "admin",
+    "mode": "production",
+    "root": "C:\\managed\\rhospital-admin",
+    "origin": "https://example.invalid/org/rhospital-admin.git",
+    "candidate": "1111111111111111111111111111111111111111",
+    "tree": "2222222222222222222222222222222222222222",
+    "tag": "site-001",
+    "previous": null,
+    "firstInstall": true,
+    "driver": "C:\\protected\\site.cjs",
+    "driverSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "expiresAt": "2000-01-01T00:00:00.000Z",
+    "topology": {
+      "sameExistingEnvironment": true,
+      "separateContainers": true,
+      "internalNetwork": true,
+      "sameDatabase": true,
+      "requiredResourcesReachable": true,
+      "noNewEnvironment": true,
+      "databasePortsPrivate": true,
+      "resourcePortsPrivate": true
+    },
+    "nonce": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "request": {
+    "releaseTarget": "admin",
+    "adminProtocol": "admin-execution/v2",
+    "gitCommit": "1111111111111111111111111111111111111111",
+    "appTag": "site-001",
+    "dryRun": false,
+    "includeStackDeploy": true
+  }
+}

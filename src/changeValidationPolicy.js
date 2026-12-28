@@ -1,7 +1,7 @@
 const path=require('node:path');
 const retirement=require('../docs/design/release-plugin-publisher-retirement.json');
 const POLICY_FILES=['src/changeValidationPolicy.js','src/changeValidationRunner.js','src/changeValidationReceipts.js','src/changeValidationGit.js','src/publisherGateInputs.json','docs/design/release-plugin-publisher-retirement.json'];
-const pluginInputs=['src/adminRelease.js','src/releasePlugin.js','src/releasePluginRunner.js','src/releasePluginContext.js','src/releasePluginCandidate.js','src/releasePluginDocuments.js',
+const pluginInputs=['src/adminRelease.js','src/adminSourceV2.js','src/adminHandover.js','src/releasePlugin.js','src/releasePluginRunner.js','src/releasePluginContext.js','src/releasePluginCandidate.js','src/releasePluginDocuments.js',
   'scripts/validate-plugin-candidate.mjs','src/changeValidationReceipts.js','src/changeValidationGit.js','src/releaseWorktree.js','test/releaseWorktree.test.js'];
 const PUBLISHER_GATE_INPUTS=[...new Set([...POLICY_FILES,...pluginInputs,...require('./publisherGateInputs.json').files,
   'src/releaseFlowAcceptance.js','test/fullGateScope.test.js','test/releasePublisherCore.test.js','test/helpers/ownedFixtures.js',
@@ -98,16 +98,16 @@ SOURCE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 PUBLISHER_GATE_INPUTS.push(...APPLICATION_POLICY_INPUTS);
 const reviewFiles=['src/standaloneReview.js','src/gameRecovery.js','src/recoveryProtocol.js','src/recoveryRunner.js','scripts/recovery-observer.cjs'];
 for(const inputs of [CONSOLE_INPUTS,SOURCE_INPUTS,PUBLISHER_GATE_INPUTS]){
- for(const file of ['src/adminRelease.js','src/GameImageArchive.java',...reviewFiles,'src/publisherOperationLock.js','src/publisherVersion.js'])if(!inputs.includes(file))inputs.push(file);
+ for(const file of ['src/adminRelease.js','src/adminSourceV2.js','src/adminHandover.js','src/GameImageArchive.java',...reviewFiles,'src/publisherOperationLock.js','src/publisherVersion.js'])if(!inputs.includes(file))inputs.push(file);
 }
 const RECOVERY_INPUTS=[...new Set([...SOURCE_INPUTS.filter(file=>!['test/fullGateScope.test.js','scripts/validate-plugin-candidate.mjs'].includes(file)),
  'scripts/game-service-recovery.mjs','scripts/game-service-recovery.py','test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/fixtures/codegraph/guild-classes.json','src/gameSupplementalVerification.js','scripts/verify-game-supplemental.cjs','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js','test/fixtures/recovery.json','docs/design/game-execution.example.json'])];
-const adminFiles=['docs/design/admin-first-install.example.json','test/adminRelease.test.js','test/helpers/adminFixture.js','test/fixtures/admin/driver.cjs',
+const adminFiles=['test/fixtures/admin/observer.cjs','docs/design/admin-handover.example.json','test/adminSourceV2.test.js','test/fixtures/admin/site.cjs','docs/design/admin-source-v2.example.json','docs/design/admin-first-install.example.json','test/adminRelease.test.js','test/helpers/adminFixture.js','test/fixtures/admin/driver.cjs',
  'docs/design/admin.example.json','docs/design/admin-execution.example.json','docs/design/admin-impact.example.json'];
 const groups=[
  {key:'publisher-policy',tests:['test/changeValidationPolicy.test.js'],inputs:[...POLICY_FILES,'test/changeValidationPolicy.test.js']},
  {key:'publisher-runner',tests:['test/changeValidationRunner.test.js'],inputs:[...POLICY_FILES,...pluginInputs,'src/releasePluginDocuments.js','.gitattributes','test/changeValidationRunner.test.js']},
- {key:'publisher-admin',tests:['test/adminRelease.test.js'],inputs:[...adminFiles,'server.js','src/releaseJobStore.js','src/releaseOutcomeStatus.js','src/releaseConsoleView.js',...SOURCE_INPUTS.filter(f=>f.startsWith('src/') && f.endsWith('.js')),...pluginInputs.filter(f=>f.startsWith('src/'))]},
+ {key:'publisher-admin',tests:['test/adminRelease.test.js','test/adminSourceV2.test.js'],inputs:[...adminFiles,'server.js','src/releaseJobStore.js','src/releaseOutcomeStatus.js','src/releaseConsoleView.js',...SOURCE_INPUTS.filter(f=>f.startsWith('src/') && f.endsWith('.js')),...pluginInputs.filter(f=>f.startsWith('src/'))]},
  {key:'publisher-console',tests:['test/releaseConsole.test.js','test/releaseJobStore.test.js'],inputs:CONSOLE_INPUTS},
  {key:'publisher-diagnostics',tests:['test/releaseDiagnostics.test.js'],inputs:['src/releaseDiagnostics.js','test/releaseDiagnostics.test.js']},
  {key:'publisher-outcome',tests:['test/releaseOutcomeStatus.test.js'],inputs:['src/releaseDiagnostics.js','src/releaseOutcomeStatus.js','public/release-status.js','scripts/read-game-runtime-status.py','test/releaseOutcomeStatus.test.js']},
@@ -141,6 +141,7 @@ function planChanges(repository,changedPaths){
   else if(['test/changeValidationRunner.test.js','.gitattributes','.githooks/pre-commit','.githooks/pre-push','scripts/validate-local-change.mjs'].includes(file))keys=['publisher-runner'];
   else if(['test/releaseWorktree.test.js','src/releaseWorktree.js'].includes(file))keys=['publisher-plugin'];
   else if(['src/adminRelease.js','src/releasePluginCandidate.js'].includes(file))keys=['publisher-admin','publisher-plugin','publisher-source'];
+  else if(['src/adminSourceV2.js','src/adminHandover.js'].includes(file))keys=['publisher-admin','publisher-plan','publisher-source','publisher-console','publisher-recovery','publisher-plugin'];
   else if(pluginInputs.includes(file))keys=['publisher-plugin','publisher-source'];
   else if(['test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/gameRecoverySafety.test.js','test/gameTechnologyFormatCutover.test.js','scripts/game-service-recovery.mjs','scripts/game-service-recovery.py'].includes(file))keys=['publisher-recovery'];
   else if(['src/publisherVersion.js','src/publisherLegacyBarrier.js','test/publisherVersionScope.test.js'].includes(file))keys=['publisher-version'];

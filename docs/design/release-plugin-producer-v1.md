@@ -288,3 +288,57 @@ admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollb
 请求和两步 evidence 仍使用 topology。发布器逐项比对完整授权和回执，deploymentId、健康与撤销门禁不变。受管历史 adminReceipt 保留 installationDigest（授权文件原始摘要）、authorizedTopology、preflightTopology 和 deployTopology，成功基线校验再次比对。两个版本均不得从一项通过推定另一项通过。
 
 受管正式首装的独立授权顶层另须包含 expiresAt，格式为 UTC YYYY-MM-DDTHH:mm:ss.sssZ，纳入原始文件摘要。示例 installAuthorizationFields 仅展示新增字段，示例时间已过期。绑定仍仅有两个字段。Node 启动、计划、执行及每次授权复核均须早于到期时间，部署调用前再次检查。到期不续期、不自动重发，已发出的动作不会被强行中断，写入后复核失效时保留占用并人工复核。授权窗口须覆盖健康、回滚及登记。未绑定的 v1 授权不增字段。
+
+### 后台正式镜像回执一致性
+
+同一不可变 imageId 的 jarSha256 必须一致。发布器对当前保留的全部后台正式成功回执建立对应关系，包括早于最新基线的记录。只计入 admin、dryRun 为 false、EXECUTED、完整部署及健康成功的 production 后台回执。不同镜像 ID 独立核对，同 ID 同摘要可重复，版本号等原门禁仍有效。未决记录继续按原规则阻断。无新增协议字段或驱动动作。
+
+## 独立后台站点执行协议 admin-execution/v2
+
+[离线对接示例](admin-source-v2.example.json)是字段集合。各段分别放置，不能把整个示例作为授权或应用声明。示例入口和端口仅用于展示，实际由应用声明，示例授权已过期。v1 保留原路径、字段、校验与回滚。v2 只支持明确配置的独立源，不自动识别或降级。
+
+### 应用提供的三个文件
+
+* 将 plugin 放入 release/publisher/admin.json。沿用 release-plugin/v1，target 为 admin，migrations 为空。每个单元只含 id、phase、requires、inputs、run。仅 source 阶段，能力恰为 engine-context@1 与 node-test@1，run.kind 为 node-test，protocol 为 tap-v1，超时 1 至 3600 秒。入口必须属于本单元输入。所有候选文件含声明和影响文件必须各自命中唯一 coverage 规则，规则指定的每个单元都须拥有该文件。只允许当前树存在的路径与有效前缀。所有声明的检查交给固定驱动，发布器不导入应用模块或执行 npm、Maven、任意脚本。驱动必须在独立沙箱内完成受信检查，无法隔离时拒绝，不能在发布器宿主上执行仓库命令。
+* 将 execution 放入 release/publisher/admin-execution.json。protocol 为 admin-execution/v2，target 为 admin。baseline 为上次同源成功的完整提交，显式首装才可填 null。steps 必须按示例逐项声明六个受限动作，不补步骤、不接受命令字段。build.kind 为 site-archive，artifact 为未纳入 Git 的单个非空 .tar.gz 归档，dockerfile 为已提交文件，二者都位于 context 子目录。路径均从工作树根起算，只允许字母数字、下划线、点、短横线及目录分隔符 /，不含空段、上级路径、链接、设备名、Git 控制路径或大小写别名。只允许普通 Git 文件，禁止子模块。runtime.service 固定 hospital-admin，port 为 1 至 65535，health 为站内绝对路径，status 为 200 至 299。database 仅 none，rollback 仅 stop。此版本不支持迁移、跨源恢复或自动回滚。
+* 将 impact 放入 release/release-impact.json。每次提交更新 assessmentId，首次覆盖除影响文件外的整个树，后续覆盖同源基线到候选的实际差异，含删除及重命名两端。databaseImpact 为 none。requiredChecks 精确包含六项固定步骤和所有单元 ID，不得遗漏或重复，原因按现有标准填写。发布器按授权提交读取 Git 对象并复核影响评估。以上声明不接收运维路径或驱动参数。
+
+### 固定驱动的 admin-action/v2
+
+运维预置独立受信 .cjs，发布器按授权摘要核对，以当前 Node 直接运行，cwd 为独立分离工作树。单次 300 秒，标准输出不超过 65536 字节。stdin 一份 JSON，每步包含 protocol 为 admin-action/v2、随机 requestId、action、target 为 admin、mode 为 production、commit、tree、sourceId、image、previous、firstInstall、topology、build、runtime、planDigest。image 为 hospital-admin 加冒号和授权 tag。sourceId 为授权 origin 精确 UTF-8 字符串的 SHA256。仅 admin-source 另带 plugin。制品、镜像、部署生成后后续请求依次带 artifactSha256、imageId、deploymentId。无 shell、包管理器参数、授权文件或请求侧路径。
+
+stdout 只返回 JSON，精确回显 protocol、requestId、action、target、mode、commit，另有 state 为 PASS 和以下 evidence 对象。字段不得增减，失败应非零退出，禁止输出凭据。驱动须独立验证实际结果，不能复制输入代替测量。所有 SHA256 均为小写 64 位十六进制，imageId 为 sha256: 后接同格式摘要。
+
+| action | evidence 精确字段与语义 |
+| --- | --- |
+| admin-source | sourceId、tree、manifestDigest、checks。manifestDigest 为 plugin 对象递归按键升序后 JSON.stringify 紧凑 UTF-8 的 SHA256，数组保序。checks 按 units 顺序逐项返回仅含 id 和 state 为 PASS 的对象 |
+| admin-package | artifact 为声明路径，artifactSha256 为归档原始字节摘要。沙箱只可导出这一文件，不得留下依赖目录或修改源码 |
+| admin-image | image、imageId、artifactSha256。使用指定上下文与 Dockerfile 在隔离环境构建，核对实际镜像及其制品，不得在宿主执行 Dockerfile 指令 |
+| admin-preflight | previous、topology、backupReady 和 ledgerClean 均须核实，后两项为 true。首装另须 instanceAbsent 和 residueAbsent 均为 true |
+| admin-deploy | deploymentId 等于本步 requestId，另含 topology、exclusiveCreated、imageId、artifactSha256。exclusiveCreated 与 firstInstall 布尔值一致。部署前在互斥区复核，首装排他创建，升级只替换 previous 指向的同源实例 |
+| admin-health | deploymentId、imageId、artifactSha256、service、port、health、status。以实际运行实例和实测 HTTP 结果核对声明 |
+
+topology 使用前述八项或显式 admin-install/v2 完整证据结构，预检与部署各自验证。归档解析、镜像内制品核对和现场事实由受信驱动负责。处理归档须拒绝绝对路径、逃逸、链接和设备条目。发布器不会解包，检查工作树文件集合、Git blob、归档字节与逐步回执。正式 admin-release/v2 使用 artifactSha256，不伪造 jarSha256。同一不可变镜像在留存正式成功记录中的摘要必须一致。健康不符、身份不明或写入后失去证据均进入人工复核。
+
+## 既有后台独立源交接 reviewed-handover/v1
+
+[完整字段示例](admin-handover.example.json)配合[独立源三份声明](admin-source-v2.example.json)使用。示例已过期，公钥、签名和证据为无效占位值。仅适用于既有服务。普通 v2、首装和 v1 不享有交接权限。无自动覆盖、迁移或回滚。
+
+**候选与审批。** 新源 execution.baseline 必须精确为 reviewed-handover/v1，沿用原六步、禁止迁移、rollback 为 stop。新仓无旧仓 Git 祖先，影响评估覆盖候选整树，排除 release/release-impact.json 自身，插件仍覆盖全部输入。普通 HTTP 请求及本机持有证明不变。受保护 admin-environment/v2 授权增加 handoverId，firstInstall 为 false，previous 为旧运行实证的 service、environment、instanceId、imageId、artifactSha256，不能拿旧提交或标签推定。imageId 为不可变 sha256 标识，旧制品摘要取运行实例真实文件。
+
+**独立信任文件。** 另由可信运维固定 trust 的路径和原始 SHA256。approverKey 与 observerKey 为不同的 Ed25519 公钥，DER SPKI 标准 Base64，collector 是外部受保护 .cjs，collectorSha256 为原始摘要。签名消息为对象递归按键升序、数组保序、JSON.stringify 紧凑 UTF-8 的 SHA256 小写十六进制字符串的 64 个 ASCII 字节。用 Ed25519 直接签名，signature 为 128 位小写十六进制。审批签 approval，实测签 body。两把私钥均不得进入应用、发布器材料、执行驱动或 HTTP。独立采集器应由受控签名服务持钥，只对真实观测签名。不得由发布驱动提供实测结果。
+
+| approval 字段 | 必须精确绑定的事实 |
+| --- | --- |
+| protocol、id、reviewer、issuedAt、expiresAt | 协议名、与 handoverId 相同的独立随机 32 字节十六进制值、审核人标识、UTC 毫秒起止时间。起点含、终点不含，另验当前授权有效期 |
+| authorizationDigest、sourceId、candidate、tree、image、artifactSha256 | 授权文件原始 SHA256、origin 字符串 SHA256、新仓完整提交及树、完整镜像标签、部署前已独立核定的归档原始 SHA256 |
+| previous、retiredDriverSha256、collectorSha256、observerKey | 旧运行五项身份、退役驱动摘要、独立采集程序摘要和公钥。采集器、新驱动和退役驱动摘要互异 |
+| historyDigest、historyBytesSha256、markerDigest | 完整原始历史数组的规范摘要、原始文件字节摘要、旧首装占用文件原始摘要。无占用必须为 null，有占用必须关联已完成的正式首装预览 |
+| decisions | 按原数组顺序逐条列出所有正式后台 v1 记录。id 与 status 保持原值，recordDigest 为整条记录规范摘要，disposition 为明确处置，evidenceSha256 为独立复核材料原始摘要。每份非空材料与 trust 同目录，文件名为该摘要加 .review |
+| conflicts | 按镜像首次出现顺序列出全部矛盾。统计旧正式记录中每个已知 imageId 的 jarSha256，再纳入 previous 的运行制品摘要。每个多摘要镜像对应一个对象，digests 去重并按升序排列。无冲突也必须给空数组 |
+
+处置值逐条固定。EXECUTED 为 retired，ERROR 和 CANCELLED 为 verified-no-pending，RECOVERY_REQUIRED 为 resolved，ROLLED_BACK 为 verified-restored。后续成功不能消除早期未决。缺少独立处置证明、未知或在途状态、INTERRUPTED、无成功历史、标识重复、来源不清、冲突漏项均拒绝。旧镜像与旧运行实例镜像的全部 ID 禁止作为新源镜像复用。受审历史只作为隔离证据，不充当部署基线。
+
+**独立运行采集。** 计划仅做静态核对。执行时，在 Source 前、部署前和健康后分别以 before、deploy、after 调用独立采集器。Node 直接启动，工作目录为采集器所在目录，不传授权、驱动参数、预期镜像、预期制品、实例或凭据。stdin 为示例 observationRequest，approvalDigest 为 approval 的规范摘要，challenge 为每次新生成的 32 字节随机十六进制。stdout 仅含 body 与 signature，限 16 KiB，15 秒。body 回显 protocol、approvalDigest、phase、challenge，另含 observedAt、runtime、deploymentId。时间须在本次调用窗口和批准期内。前两次 runtime 严格等于 previous 且 deploymentId 为 null。末次要求相同环境与服务、不同的实测实例、实际新镜像 ID、核定新制品摘要及本次部署身份。采集须直接读取受控运行环境，缺少独立身份、不可读取制品或多实例不明确均失败。自报 PASS 无效。
+
+**部署约束。** 仅交接的 admin-deploy 输入新增 guard，含 approvalDigest、完整第二次签名响应的规范摘要 observationDigest 和 expected 旧运行五项身份。新受信驱动必须在环境互斥区内对真实当前实例逐项比较后才可替换，漂移时拒绝。部署 evidence 额外回传相同 guard。新制品必须与预核定值相同。成功 admin-release/v2 回执另含 handover.approvalDigest 和按序三份 observations。后续同源升级恢复普通提交基线，仍校验交接边界、原始档案、签名和同源前序链，不会重新赋予跨源权限。
