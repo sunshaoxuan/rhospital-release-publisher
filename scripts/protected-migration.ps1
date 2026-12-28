@@ -24,6 +24,8 @@ $marker='.release-history.json.admin-first-install'
 $archive='.release-history.json.admin-reviewed-v1'
 $evidence=@('.runtime-status','.supplemental-verifications')
 $config='release-publisher.config.json'
+$runtimeConfig="runtime/$config"
+$backupName='admin-preview-8787.json.preview-backup-20261224'
 $diag='semantic-diagnostics.clixml'
 $hostFile='RHospitalReleaseConsoleService.build.exe'
 $admins=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
@@ -113,6 +115,10 @@ function Boundary($base,$runtime) {
   Plain $dir $true
   foreach($file in [IO.Directory]::EnumerateFileSystemEntries($dir)){
    $n=[IO.Path]::GetFileName($file)
+   if($base -ceq $old -and $dir -ceq (ChildPath $old '.service') -and $n -ceq $backupName){
+    Plain $file
+    continue
+   }
    Require ($n -notmatch '^admin-|pending|\.tmp$|\.lock$' -or $n -ceq 'publisher-operation.lock') "绑定或未决文件 $n"
    if($n -like '.release-*' -and $n -ne '.release-worktrees'){
     Require ($n -cin $states -or ($dir -ceq $base -and $n -cin $marker,$archive)) "未知状态 $n"
@@ -123,15 +129,26 @@ function Boundary($base,$runtime) {
 function ChildPath($parent,$child) {
  [IO.Path]::GetFullPath("$parent/$child")
 }
+function ConfigPair($base,$runtime) {
+ $rootPath=ChildPath $base $config
+ $livePath=ChildPath $runtime $config
+ $pair=@{}
+ $pair[$config]=RawHash $rootPath
+ $pair[$runtimeConfig]=RawHash $livePath
+ Require (([IO.FileInfo]$rootPath).Length -eq 1020 -and
+  $pair[$config] -ceq 'c57c154c9e8f9a647169f1eb8fc7ca6cfcbb77cad00623a18f22300f8abf4471') '安装配置漂移'
+ Require (([IO.FileInfo]$livePath).Length -eq 1061 -and
+  $pair[$runtimeConfig] -ceq '94fb787e97e7c80870dc499ac53aefdd9d4e2aec2c31f632ed23c1ece3e18216') '运行配置漂移'
+ return $pair
+}
 function Inventory($base,$runtime,$storage) {
  Boundary $base $runtime
- $map=@{}
+ $map=ConfigPair $base $runtime
  foreach($n in $states){
   ExactLink (ChildPath $runtime "$n") (ChildPath $base "$n") SymbolicLink
   $map[$n]=RawHash (ChildPath $base "$n")
  }
- foreach($n in @($marker,$config)){ $map[$n]=RawHash (ChildPath $base "$n") }
- Require ((RawHash (ChildPath $runtime "$config")) -ceq $map[$config]) '运行配置漂移'
+ $map[$marker]=RawHash (ChildPath $base $marker)
  if(Exists (ChildPath $base "$archive")){ $map[$archive]=RawHash (ChildPath $base "$archive") }
  ExactLink (ChildPath $runtime ".service/$diag") (ChildPath $base ".service/$diag") SymbolicLink
  $map[".service/$diag"]=RawHash (ChildPath $base ".service/$diag")
@@ -190,6 +207,11 @@ function Health($s,$blocked) {
   $v.status -ceq $expected -and $v.publisherUpdateProtocol -eq 1 -and
   $a.busy -is [bool] -and !$a.busy -and $null -eq $a.job) '版本、屏障或空闲检查失败'
 }
+function BackupIdentity {
+ $file=ChildPath $old ".service/$backupName"
+ if(Exists $file){ return RawHash $file }
+ return 'absent'
+}
 function OldIdentity($map,$user,$sid) {
  Plain "$old\.git\HEAD"
  Require ([IO.File]::ReadAllText("$old\.git\HEAD").Trim() -ceq 'ref: refs/heads/master') '旧分支异常'
@@ -213,6 +235,7 @@ function OldIdentity($map,$user,$sid) {
  $facts=@{state=(Fingerprint $map);master=$commit;sid=$sid;command=(Command $source $user);host=(RawHash "$source\.service\$hostFile")}
  foreach($n in @('scripts','src','service','public')){ Walk "$source\$n" $n $facts }
  foreach($n in @('server.js','package.json')){ $facts[$n]=RawHash "$source\$n" }
+ $facts[".service/$backupName"]=BackupIdentity
  $script:capturedFacts=$facts
  Fingerprint $facts
 }
@@ -267,6 +290,8 @@ function Protected($p,[string]$role='read') {
 function CheckRules($p,$role,$ownerSid,$rules) {
  Require ($ownerSid -in $admins -or ($role -eq 'data' -and $ownerSid -eq $UserSid)) "所有者异常 $p"
  $permitted=$false
+ $creator=$false
+ $readable=$false
  foreach($r in $rules){
   if($r.AccessControlType -ne 'Allow'){ Require ($role -eq 'ancestor') '保护根存在拒绝规则'; continue }
   $id=$r.IdentityReference.Value
@@ -274,19 +299,30 @@ function CheckRules($p,$role,$ownerSid,$rules) {
   $mask=[int]$r.FileSystemRights
   if($role -eq 'ancestor'){
    if($r.PropagationFlags -band 2){continue}
-   $forbidden=if($p -eq 'C:\'){0xd0150}else{0xd0156}
+   $forbidden=if($p -ceq 'C:\' -and $id -eq 'S-1-5-11'){0xd0152}else{0xd0156}
    Require (!($mask -band $forbidden)) "祖先可被替换 $p"
    continue
   }
-  if($id -eq 'S-1-3-0' -and ($r.PropagationFlags -band 2)){continue}
+  if($id -eq 'S-1-3-0'){
+   Require ($r.PropagationFlags -eq 2 -and [int]$r.InheritanceFlags -eq 3 -and
+     $mask -in 0x301bf,0x1301bf) "Creator Owner 规则异常 $p"
+   $creator=$true
+   continue
+  }
   $allowed=0
   if($id -eq $UserSid){
+   if(($mask -band 0x20089) -eq 0x20089 -and !($r.PropagationFlags -band 2)){ $readable=$true }
    $allowed=RoleMask $role
+   if($role -eq 'lockParent' -and ($mask -band 4)){
+    Require (!$r.InheritanceFlags -and !$r.PropagationFlags) '锁目录创建权限不得下传'
+   }
    if($allowed -and ($mask -band $allowed) -eq $allowed){ $permitted=$true }
   }
   Require (!(($mask -band 0xd0156) -band (-bnot $allowed))) "权限过宽 $p"
   if($role -ne 'ancestor'){ Require ($id -eq $UserSid) "意外读取权限 $p" }
  }
+ if($role -ne 'ancestor'){ Require $readable "运行用户缺少读取权限 $p" }
+ if($role -eq 'lockParent'){ Require $creator '缺少锁目录 Creator Owner' }
  if($role -in 'lockParent','data','log'){ Require $permitted "运行用户权限不足 $p" }
 }
 function Grant($p,$who,$rights,$inherit='None',$propagate='None') {
@@ -338,9 +374,9 @@ function Install($map) {
  InitRoot
  $url='https://github.com/sunshaoxuan/rhospital-release-publisher.git'
  $null=GitAt $new @('-c','credential.helper=manager','clone','--no-local','--no-checkout','--branch','master','--no-tags','--template=',$url,'.')
- $crlf=if([IO.File]::ReadAllText("$old\$config").Contains([string][char]13)){'true'}else{'false'}
- $null=GitAt $new @('config','core.autocrlf',$crlf)
- $null=GitAt $new @('checkout','-B','master',$target)
+ # Shared default for detached releases, including future updates. Only master uses LF.
+ $null=GitAt $new @('config','--local','core.autocrlf','true')
+ $null=GitAt $new @('-c','core.autocrlf=false','checkout','-B','master',$target)
  AssertCleanTree $new $target
  $null=GitAt $new @('config','core.hooksPath','.githooks')
  $null=GitAt $new @('merge-base','--is-ancestor',$previous,$target)
@@ -354,18 +390,14 @@ function Install($map) {
   $commit=if($rt -eq $current){$target}else{$previous}
   $null=GitAt $new @('worktree','add','--detach',$rt,$commit)
   AssertCleanTree $rt $commit
+  $null=ConfigPair $new $rt
   & "$rt\scripts\build-windows-service.ps1" -RepositoryRoot $rt | Out-Host
   $bins[$rt]=RawHash "$rt\.service\$hostFile"
   [IO.File]::WriteAllBytes("$rt\.service\release-console.log",[byte[]]@())
   Grant "$rt\.service\release-console.log" $UserSid 'Write'
  }
  foreach($key in $map.Keys){
-  if($key -eq $config){
-   foreach($rt in @($new,$current,$rescue)){
-    Require ((RawHash "$rt\$config") -ceq $map[$key]) '配置与受测版本字节不一致'
-   }
-   continue
-  }
+  if($key -cin $config,$runtimeConfig){ continue }
   $isEvidence=$key.Split('/')[0] -in $evidence
   $from=if($isEvidence){$origin}else{$old}
   $to=if($isEvidence){"$new\.service\evidence"}else{$new}
@@ -553,6 +585,8 @@ function Main {
  Require ($j.approved -ceq $Approved -and $j.sid -ceq $UserSid) '准备记录不匹配'
  if($operator){
   Require (!(Exists "$journal.started") -and !(Exists "$journal.sealed")) '已切换，禁止解除旧屏障'
+  Protected (ChildPath $new '.service') lockParent
+  # Operator reads the migration journal, lock and guard only. Never open host logs for write.
   Owner $new $current $j.token check
   $s=Get-CimInstance Win32_Service -Filter "Name='RHospitalReleaseConsole'"
   Require ($s.State -eq 'Running' -and $s.PathName -ceq $j.line -and $s.ProcessId -eq $j.pid) '旧服务已变化'

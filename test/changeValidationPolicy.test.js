@@ -151,9 +151,11 @@ test('protected migration has exactly one offline leaf without service or other 
  const inputs=['scripts/protected-migration.ps1','test/protectedMigration.test.js','test/fixtures/protectedMigration.ps1'];
  for(const file of inputs){
   const checks=planChanges('publisher',[file,file]).checks;
-  assert.deepEqual(checks,[{key:'publisher-migration',kind:'node-tests',tests:[inputs[1]],inputs,timeoutSeconds:180}]);
+  assert.deepEqual(checks,[{key:'publisher-migration',kind:'node-tests',tests:[inputs[1]],inputs:[...inputs,"release-publisher.config.json"],timeoutSeconds:180}]);
  }
  assert.deepEqual(keys([]),[]);
  assert.throws(()=>keys([...inputs,'scripts/extra-migration.ps1']),/UNMAPPED/);
  assert(!keys(['server.js']).includes('publisher-migration'));
+ const consumers=keys(['release-publisher.config.json']);
+ assert.deepEqual(consumers,['publisher-migration','publisher-plan']);
 });

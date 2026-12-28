@@ -106,7 +106,7 @@ const adminFiles=['test/fixtures/admin/observer.cjs','docs/design/admin-handover
  'docs/design/admin.example.json','docs/design/admin-execution.example.json','docs/design/admin-impact.example.json'];
 const migrationFiles=['scripts/protected-migration.ps1','test/protectedMigration.test.js','test/fixtures/protectedMigration.ps1'];
 const groups=[
- {key:'publisher-migration',tests:['test/protectedMigration.test.js'],inputs:migrationFiles},
+ {key:'publisher-migration',tests:['test/protectedMigration.test.js'],inputs:[...migrationFiles,'release-publisher.config.json']},
  {key:'publisher-policy',tests:['test/changeValidationPolicy.test.js'],inputs:[...POLICY_FILES,'test/changeValidationPolicy.test.js']},
  {key:'publisher-runner',tests:['test/changeValidationRunner.test.js'],inputs:[...POLICY_FILES,...pluginInputs,'src/releasePluginDocuments.js','.gitattributes','test/changeValidationRunner.test.js']},
  {key:'publisher-admin',tests:['test/adminRelease.test.js','test/adminSourceV2.test.js'],inputs:[...adminFiles,'server.js','src/releaseJobStore.js','src/releaseOutcomeStatus.js','src/releaseConsoleView.js',...SOURCE_INPUTS.filter(f=>f.startsWith('src/') && f.endsWith('.js')),...pluginInputs.filter(f=>f.startsWith('src/'))]},
@@ -133,6 +133,7 @@ function planChanges(repository,changedPaths){
  for(const file of paths){
   if(file==='docs/design/release-plugin-publisher-retirement.json'){selected.add('publisher-policy');continue;}
   if(['docs/design/game-execution.example.json','docs/design/game-image-paths.example.json','test/helpers/gameImageFixture.py'].includes(file)){selected.add('publisher-plan');continue;}
+  if(file==='release-publisher.config.json')selected.add('publisher-migration');
   if(migrationFiles.includes(file)){selected.add('publisher-migration');continue;}
   if(adminFiles.includes(file)){selected.add('publisher-admin');continue;}
   if(document(file)){docs.push(file);continue;}

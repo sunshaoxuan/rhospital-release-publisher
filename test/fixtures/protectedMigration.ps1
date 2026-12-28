@@ -20,11 +20,30 @@ function Deny([scriptblock]$block,[string]$message) {
 function Put($p,$v){[IO.File]::WriteAllText($p,$v)}
 function Folder($p){$null=[IO.Directory]::CreateDirectory($p)}
 $UserSid='S-1-5-21-1-2-3-4'
-$rule=@{AccessControlType='Allow';IdentityReference=@{Value=$UserSid};FileSystemRights=4;PropagationFlags=0}
-CheckRules service lockParent $admins[0] @($rule)
+$rule=@{AccessControlType='Allow';IdentityReference=@{Value=$UserSid};FileSystemRights=0x1200ad;PropagationFlags=0;InheritanceFlags=0}
+$creator=@{AccessControlType='Allow';IdentityReference=@{Value='S-1-3-0'};FileSystemRights=0x1301bf;PropagationFlags=2;InheritanceFlags=3}
+CheckRules service lockParent $admins[0] @($rule,$creator)
+Deny { CheckRules service lockParent $admins[0] @($rule) } 'Creator Owner'
+$rule.InheritanceFlags=1
+Deny { CheckRules service lockParent $admins[0] @($rule,$creator) } '不得下传'
+$rule.InheritanceFlags=0
+$creator.PropagationFlags=0
+Deny { CheckRules service lockParent $admins[0] @($rule,$creator) } 'Creator Owner'
+$creator.PropagationFlags=2
+$read=$rule.Clone()
+$read.FileSystemRights=0x1200a9
+foreach($name in 'migration.json','owner.json','publisher-update-test.guard'){ CheckRules $name read $admins[0] @($read) }
+Deny { CheckRules journal read $admins[0] @() } '读取权限'
+$auth=@{AccessControlType='Allow';IdentityReference=@{Value='S-1-5-11'};FileSystemRights=4;PropagationFlags=0}
+CheckRules 'C:\' ancestor $admins[0] @($auth)
+foreach($loc in 'C:\Program Files','C:\Program Files\RHospitalMigration','C:\Program Files\RHospitalMigration\protected-migration.ps1'){
+ Deny { CheckRules $loc ancestor $admins[0] @($auth) } '祖先'
+}
+$auth.FileSystemRights=2
+Deny { CheckRules 'C:\' ancestor $admins[0] @($auth) } '祖先'
 Deny { CheckRules host read $admins[0] @($rule) } '权限过宽'
 Deny { CheckRules host read $UserSid @() } '所有者'
-$rule.FileSystemRights=0x116
+$rule.FileSystemRights=0x1201bf
 CheckRules log log $admins[1] @($rule)
 Deny { CheckRules service lockParent $admins[1] @($rule) } '权限过宽'
 $rule.FileSystemRights=0x10000
@@ -53,8 +72,40 @@ Put "$old/.release-jobs.json" ('[]'+[char]10)
 Put "$old/.release-history.json" (ConvertTo-Json -InputObject @($history) -Depth 5)
 Put "$old/.release-history-migrations.json" '{"schemaVersion":2,"migrations":[{"status":"applied"}]}'
 Put "$old/.service/$diag" 'synthetic'
-Put "$old/$config" '{}'
-Put "$source/$config" '{}'
+# Only the fixture config is rendered twice. All state bytes are opaque.
+$blob=[IO.File]::ReadAllText((Join-Path (Split-Path (Split-Path $Tool)) $config))
+$lf=$blob.Replace(([string][char]13+[char]10),[string][char]10)
+$crlf=$lf.Replace([string][char]10,([string][char]13+[char]10))
+foreach($baseDir in $old,$new){ Put "$baseDir/$config" $lf }
+foreach($release in $source,$current,$rescue){ Put "$release/$config" $crlf }
+foreach($release in $current,$rescue){ $null=ConfigPair $new $release }
+Put "$source/$config" $lf
+Deny { ConfigPair $old $source } '运行配置'
+Put "$source/$config" ('!'+$crlf.Substring(1))
+Deny { ConfigPair $old $source } '运行配置'
+Put "$source/$config" $crlf
+Put "$old/$config" $crlf
+Deny { ConfigPair $old $source } '安装配置'
+Put "$old/$config" $lf
+$backup=ChildPath $old ".service/$backupName"
+Folder $backup
+Deny { Boundary $old $source } '类型异常|Unsafe physical path'
+Unpin $backup
+[IO.Directory]::Delete($backup)
+Put "$Sandbox/backup-data" 'test'
+$null=New-Item -ItemType HardLink -Path $backup -Target "$Sandbox/backup-data"
+Deny { Boundary $old $source } '类型异常|Unsafe physical path'
+Unpin $backup
+[IO.File]::Delete($backup)
+Put $backup 'archive1'
+$firstBackup=BackupIdentity
+Put $backup 'archive2'
+Require ($firstBackup -cne (BackupIdentity)) 'backup drift'
+foreach($p in @("$old/$backupName","$source/.service/$backupName","$old/.service/$backupName.extra","$new/.service/$backupName")){
+ Put $p '{}'
+ Deny { Boundary $old $source; Boundary $new $current } '绑定'
+ [IO.File]::Delete($p)
+}
 $links=@{}
 # Use real directory entries and model only Windows reparse metadata on other systems.
 function ModelLink($name,$to,$kind) {
@@ -79,6 +130,7 @@ foreach($n in $evidence){
 }
 function Sample { Inventory $old $source $origin }
 $map=Sample
+Require (!$map.ContainsKey(".service/$backupName") -and $map[$runtimeConfig] -cne $map[$config]) 'backup copied or config missing'
 Require ($links.Count -eq 6 -and $map[$marker] -ceq (Digest ([IO.File]::ReadAllBytes("$old/$marker"))) -and
  $map[$archive] -and $map['.runtime-status/child/result.json']) 'missing raw state'
 $baseline=Fingerprint $map

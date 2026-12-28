@@ -8,3 +8,11 @@
 07:29 UTC，迁移夹具在 Verify 写封存记录时缺少准备记录 state，实际 Prepare 已提供。仅补夹具模拟的 state，git commit 重验迁移和本记录变化的文档，policy、runner 首次执行，保留其他有效回执。
 
 07:29 UTC，policy 16/17，共享 runner 消费者精确列表缺新增迁移组。仅更新对应测试期待，git commit 复用 migration PASS，重验 policy 及本行文档，runner 首次执行。
+
+07:32 UTC，39280a81 现场输入失效。旧安装 .service 唯一非活动 admin-preview-8787.json.preview-backup-20261224 误被拒绝，安装 LF 1020 与运行 CRLF 1061 原始摘要不同。仅改 scripts/protected-migration.ps1、专属夹具、手册和本记录，必要时调整专属检查输入。核对固定摘要、备份限定、ACL 继承、普通用户 Fence 及工作树洁净度。预计实现 6 分钟、门禁 2 分钟。只做语法和范围前检，git commit 执行受影响叶子，推送复用原有 policy、runner 与其余有效 PASS，远端同分支核对后停止。不运行现场动作或更新器。
+
+07:33 UTC，真实配置正例需在隔离叶子内读取已提交的 release-publisher.config.json，登记 src/changeValidationPolicy.js 和选择断言 test/changeValidationPolicy.test.js。保留配置原有消费者，新增专属叶子。策略输入变化使 policy、runner 回执失效，随 git commit 一次复核，不运行产品链。两个受测提交配置 blob 都是 1020 字节 LF，转换配置样本所得 1061 字节 CRLF 摘要与现场吻合。
+
+07:33 UTC，隔离 Git 夹具发现 worktree add 会复制 config.worktree 的 false，运行配置成为 LF。改为共享 true，仅主根检出使用命令级 false。仅在新建隔离克隆按更改的命令核对三处原始 SHA256 和 status，保留既有提交 blob 的核对。
+
+07:35 UTC，双检确认文档与迁移、策略、执行器三叶，固定配置仅作为夹具输入，未调用其他产品验收。隔离 Git 克隆安装根 LF、双运行 CRLF 三处摘要相符，包含首装及归档排除时 status 均无输出。现场 Windows 权限仍需本机核验。

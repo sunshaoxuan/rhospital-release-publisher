@@ -9,6 +9,26 @@
 * 新安装 C:\Program Files\RHospitalPublisher 必须不存在。新 master 和运行工作树固定 896575e3cd721b221a6f720a676b9f9d8a100b8e，树 a056971a59f6dfd689f296378fc5e19c2e8ee58c。回退工作树固定 5362f22c34a831fecadd151e66e29787d5a7c338。只从 sunshaoxuan/rhospital-release-publisher 全新 HTTPS 克隆，在两份分离工作树各自编译。两个运行目录共享新根状态。既有 update-publisher.ps1 未更改。
 * 运行用户保持原交互会话，确认 Git 信任精确指向新根及两个完整分离工作树路径。受保护目录由管理员组持有，必要时由运行用户在受信个人 Git 配置中逐个添加这三个精确 safe.directory，禁止通配符。保持原认证令牌、诊断凭据所属用户及机器。工具不解密 CLIXML、不读取应用或更新令牌。若需变更凭据或其他环境，另行审批。新根只给运行用户读取和执行，允许写历史、任务、预建 release-console.log、证据目录及创建原生锁目录，宿主程序、service-host.log、Git、代码、诊断、迁移记录、首装标记与归档不授予运行用户写权限。不得扩大到整个 .service。
 
+## 取得原始工具和核准现场差异
+
+Git for Windows 的工作区检出可能自动换行。请从独立可信克隆取得原始 blob，在可信目录的 PowerShell 7.4 以上新进程运行。先核准工具提交和工具 SHA256，两者均来自交接记录。此处工具提交与要安装的发布器提交不同。命令中的目录必须已按上文保护，不得使用旧根。
+
+~~~powershell
+$trusted = 'C:\Program Files\RHospitalMigration\review'
+$rev = '<核准的工具提交完整哈希>'
+$expected = '<核准的脚本原始SHA256>'
+$tool = 'C:\Program Files\RHospitalMigration\protected-migration.ps1'
+if (Test-Path -LiteralPath $tool) { throw '目标已存在，请先单独审查' }
+& 'C:\Program Files\Git\cmd\git.exe' -C $trusted cat-file blob "$($rev):scripts/protected-migration.ps1" > $tool
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash -ne $expected) { throw '停止使用该工具' }
+~~~
+
+必须直接使用原生命令的标准输出重定向，不能经过管道、Out-File、字符串变量或合并错误流。再次核查文件所有者及 ACL。
+
+* 唯一允许的旧备份是旧安装根 .service\admin-preview-8787.json.preview-backup-20261224。必须为单链接普通文件，facts 中记录其原始摘要或 absent，不进入复制清单。出现、删除或字节改变均使旧核准失效。活动绑定、其他备份名称及其他位置一律拒绝。
+* 安装根 release-publisher.config.json 固定 LF 1020 字节，SHA256 为 c57c154c9e8f9a647169f1eb8fc7ca6cfcbb77cad00623a18f22300f8abf4471。运行配置 runtime/release-publisher.config.json 固定 CRLF 1061 字节，SHA256 为 94fb787e97e7c80870dc499ac53aefdd9d4e2aec2c31f632ed23c1ece3e18216。两项均进入 files 和状态指纹。新根只在主树首次检出时禁用自动换行，两份运行树用 Git 的 CRLF 检出。配置禁止从共享根覆盖，状态文件一律按原始字节处理。
+* C:\ 根仅对 Authenticated Users 允许创建子目录这一写入例外。工具目录、文件和其他祖先无此例外。新 .service 的创建目录权限仅本级生效，Creator Owner 的 Modify 只继承到子项。普通用户 Fence 读取受保护迁移记录、锁归属和新屏障，不能改新屏障或宿主日志。GuardedClean 只在准备阶段创建新屏障前及移除新屏障后执行，保留完整 Git 状态检查。更换工具后必须重新核准指纹。
+
 ## 分阶段执行
 
 两个角色均在各自可信控制台设置下列变量。每次调用使用独立进程，退出码非零立即停止。默认 Preflight 由已有管理员窗口执行，仅检查和打印，不创建目录、锁、回执或更改服务。
@@ -65,7 +85,7 @@ $pin = @('-Approved','<核准的64位小写fingerprint>','-UserSid','<交互用�
 ~~~
 
 * 服务刚启动尚未就绪时可等待后再次显式 Verify。已有 sealed、任何状态增删或字节变化、任务不空、版本或锁不符、无法证明服务身份时禁止回退。保留双根和现场日志，隔离入口，转人工按最新状态向前恢复。若 sealed 后锁释放失败也按已开放处理，绝不能手工删锁或把 SCM 指回共享位置。
-* 拒绝任何未决后台标记、已有绑定、未知状态或非原生空任务文件。三个 JSON 文件使用直达安装根的绝对文件符号链接，诊断链接直达安装根 .service\semantic-diagnostics.clixml。两个 Junction 必须分别直达旧 .service\releases\a6d00c10be50 下同名 .runtime-status、.supplemental-verifications。只遍历实际物理目录，逐文件按原始字节复制到新 .service\evidence 后重新建链接。保留 .release-history.json.admin-first-install 和可选 .release-history.json.admin-reviewed-v1。原配置必须与两个可信检出的配置同字节。旧日志、历史工作树留在原地，禁止向新根导入旧 Git 或宿主。
+* 拒绝任何未决后台标记、已有绑定、未知状态或非原生空任务文件。三个 JSON 文件使用直达安装根的绝对文件符号链接，诊断链接直达安装根 .service\semantic-diagnostics.clixml。两个 Junction 必须分别直达旧 .service\releases\a6d00c10be50 下同名 .runtime-status、.supplemental-verifications。只遍历实际物理目录，逐文件按原始字节复制到新 .service\evidence 后重新建链接。保留 .release-history.json.admin-first-install 和可选 .release-history.json.admin-reviewed-v1。安装根和运行配置按下文的两个独立摘要核对。旧日志、历史工作树留在原地，禁止向新根导入旧 Git 或宿主。
 * 后续更新仍由管理员通过新根正式更新流程进行。每份新分离树需预置运行用户精确 Git 信任和仅 release-console.log 的写权限。现有更新器不会自动预建该 ACL，未安排可信管理员在启动前完成日志配置时禁止直接更新。禁止把程序目录整体改为可写。归档历史如需在根目录创建或原子替换文件，须先解决该独立写权限需求，不能扩大运行用户对程序根的写权限。
 
 ## 离线验证
