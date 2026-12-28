@@ -30,7 +30,7 @@ test('gateway route implementation and tests share one plan check',()=>{
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);
- assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
+ assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-migration','publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
  assert.deepEqual(keys(['scripts/game-service-recovery.py']),['publisher-recovery']);
 });
 
@@ -146,4 +146,14 @@ test('image archive verifier follows policy consumers and fixtures only select p
   assert.equal(check.inputs.filter(f=>f===verifier).length,1);
   for(const file of [example,fixture])assert.equal(check.inputs.includes(file),check.key==='publisher-plan');
  }
+});
+test('protected migration has exactly one offline leaf without service or other evidence',()=>{
+ const inputs=['scripts/protected-migration.ps1','test/protectedMigration.test.js','test/fixtures/protectedMigration.ps1'];
+ for(const file of inputs){
+  const checks=planChanges('publisher',[file,file]).checks;
+  assert.deepEqual(checks,[{key:'publisher-migration',kind:'node-tests',tests:[inputs[1]],inputs,timeoutSeconds:180}]);
+ }
+ assert.deepEqual(keys([]),[]);
+ assert.throws(()=>keys([...inputs,'scripts/extra-migration.ps1']),/UNMAPPED/);
+ assert(!keys(['server.js']).includes('publisher-migration'));
 });

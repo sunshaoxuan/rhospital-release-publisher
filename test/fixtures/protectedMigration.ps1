@@ -1,0 +1,165 @@
+#requires -Version 7.4
+param([string]$Tool,[string]$Sandbox)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+# Load only declarations and the handle type. Never execute Main or the entrypoint.
+$code=[IO.File]::ReadAllText($Tool)
+$declarations=$code.Substring(0,$code.IndexOf('$mutex=[Threading.Mutex]'))
+. ([scriptblock]::Create($declarations))
+Require ([IO.Path]::GetFullPath($Sandbox) -ceq (Get-Location).Path -and
+ [IO.Path]::GetFileName($Sandbox).StartsWith('publisher-protected-')) 'fixture boundary'
+$script:neg=0
+function Deny([scriptblock]$block,[string]$message) {
+ try { & $block | Out-Null } catch {
+  if($_.Exception.Message -notmatch $message){ throw }
+  $script:neg++
+  return
+ }
+ throw "Expected rejection $message"
+}
+function Put($p,$v){[IO.File]::WriteAllText($p,$v)}
+function Folder($p){$null=[IO.Directory]::CreateDirectory($p)}
+$UserSid='S-1-5-21-1-2-3-4'
+$rule=@{AccessControlType='Allow';IdentityReference=@{Value=$UserSid};FileSystemRights=4;PropagationFlags=0}
+CheckRules service lockParent $admins[0] @($rule)
+Deny { CheckRules host read $admins[0] @($rule) } '权限过宽'
+Deny { CheckRules host read $UserSid @() } '所有者'
+$rule.FileSystemRights=0x116
+CheckRules log log $admins[1] @($rule)
+Deny { CheckRules service lockParent $admins[1] @($rule) } '权限过宽'
+$rule.FileSystemRights=0x10000
+Deny { CheckRules service log $admins[1] @($rule) } '权限过宽'
+$user='LAB\Operator'
+$line=Command $current $user
+Require ((ParseCommand $line).root -ceq $current) 'quoted path'
+Deny { ParseCommand ($line+' --port 8787') } 'SCM'
+Deny { ParseCommand $line.Replace('8787','8788') } 'SCM'
+Deny { ParseCommand $line.Replace('896575e3cd72','896575e3cd73') } 'SCM'
+Deny { ParseCommand $line.Replace('"','') } 'SCM'
+Deny { GitAt $old @('status') } '共享根'
+$old=ChildPath $Sandbox old
+$new=ChildPath $Sandbox new
+$source=ChildPath $old '.service/releases/5362f22c34a8'
+$origin=ChildPath $old '.service/releases/a6d00c10be50'
+$current=ChildPath $new '.service/releases/896575e3cd72'
+$rescue=ChildPath $new '.service/releases/5362f22c34a8'
+$journal=ChildPath $new '.service/migration.json'
+foreach($dir in @($source,$origin,$current,$rescue)){ Folder "$dir/.service" }
+$preview='a'*64
+$history=@{releaseTarget='admin';status='EXECUTED';dryRun=$false;adminReceipt=@{firstInstall=$true;previewDigest=$preview}}
+Put "$old/$marker" ('{"preview":"'+$preview+'","jobId":"synthetic"}'+[char]13+[char]10)
+Put "$old/$archive" '[{"old":true}]'
+Put "$old/.release-jobs.json" ('[]'+[char]10)
+Put "$old/.release-history.json" (ConvertTo-Json -InputObject @($history) -Depth 5)
+Put "$old/.release-history-migrations.json" '{"schemaVersion":2,"migrations":[{"status":"applied"}]}'
+Put "$old/.service/$diag" 'synthetic'
+Put "$old/$config" '{}'
+Put "$source/$config" '{}'
+$links=@{}
+# Use real directory entries and model only Windows reparse metadata on other systems.
+function ModelLink($name,$to,$kind) {
+ $p=ChildPath $source $name
+ $folder=$kind -eq 'Junction'
+ if(!$IsWindows){$null=New-Item -ItemType SymbolicLink -Path $p -Target $to}
+ $links[$p]=@{LinkType=$kind;LinkTarget=$to;PSIsContainer=$folder}
+}
+function LinkInfo($link) {
+ if(!$IsWindows){
+  $i=Get-Item -LiteralPath $link -Force
+  Require ($i.LinkType -eq 'SymbolicLink' -and $i.LinkTarget -ceq $links[$link].LinkTarget) '链接目标不符'
+ }
+ $links[$link]
+}
+foreach($n in $states){ ModelLink $n (ChildPath $old $n) SymbolicLink }
+ModelLink ".service/$diag" (ChildPath $old ".service/$diag") SymbolicLink
+foreach($n in $evidence){
+ Folder "$origin/$n/child"
+ Put "$origin/$n/child/result.json" '{"test":123}'
+ ModelLink $n (ChildPath $origin $n) Junction
+}
+function Sample { Inventory $old $source $origin }
+$map=Sample
+Require ($links.Count -eq 6 -and $map[$marker] -ceq (Digest ([IO.File]::ReadAllBytes("$old/$marker"))) -and
+ $map[$archive] -and $map['.runtime-status/child/result.json']) 'missing raw state'
+$baseline=Fingerprint $map
+CopyChecked (ChildPath $old $marker) (ChildPath $new $marker) $map[$marker]
+Deny { CopyChecked (ChildPath $old $archive) (ChildPath $new $archive) $map[$marker] } "复制源漂移"
+Require ((RoleMask read) -eq 0 -and (RoleMask lockParent) -eq 4 -and !((RoleMask log) -band 0xd0000) -and ((RoleMask data) -band 0x10000)) "role separation"
+foreach($name in $links.Keys){
+ $saved=$links[$name].LinkTarget
+ $links[$name].LinkTarget=$Sandbox
+ Deny { Sample } '链接目标'
+ $links[$name].LinkTarget=$saved
+}
+foreach($n in @('admin-v2-8787.json','admin-first-install-8787.json','admin-preview-8787.json')){
+ Put "$old/.service/$n" '{}'
+ Deny { Sample } '绑定'
+ [IO.File]::Delete("$old/.service/$n")
+}
+Put "$old/.release-history.json.admin-v2-pending" '{}'
+Deny { Sample } '未决'
+[IO.File]::Delete("$old/.release-history.json.admin-v2-pending")
+Put "$old/.release-jobs.json" '[{"status":"RUNNING"}]'
+Deny { Sample } '任务'
+Put "$old/.release-jobs.json" ('[]'+[char]10)
+Put "$old/.release-history.json" (ConvertTo-Json -InputObject @(@{releaseTarget='game';status='RECOVERY_REQUIRED'},$history) -Depth 5)
+Deny { Sample } '未决恢复'
+Put "$old/.release-history.json" '[]'
+Deny { Sample } '首装'
+Put "$old/.release-history.json" (ConvertTo-Json -InputObject @($history) -Depth 5)
+Require ((Fingerprint (Sample)) -ceq $baseline) 'raw bytes'
+Put "$origin/.runtime-status/child/result.json" '{"test":124}'
+Require ((Fingerprint (Sample)) -cne $baseline) 'same-size drift'
+Put "$origin/.runtime-status/child/result.json" '{"test":123}'
+$j=@{state=$baseline;oldToken=[guid]::NewGuid().ToString();token=[guid]::NewGuid().ToString();user=$user;pid=23;line='old'}
+Owner $old $source $j.oldToken create
+Owner $new $current $j.token create
+Deny { NoLock $old $source } '操作锁'
+Deny { Owner $old $source $j.token cancel } '归属'
+Owner $old $source $j.oldToken check
+Owner $new $current $j.token check
+$script:scm=@{root=$source;id=23;user=$user;line='old';running=$true}
+$script:calls=@()
+function ServiceInfo { $script:scm.Clone() }
+function Health($s,$blocked){Require (($s.root -eq $source) -eq $blocked) 'barrier'}
+function AssertSnapshot($j){ Require ((Fingerprint (Sample)) -ceq $baseline) '状态漂移' }
+function GuardedClean { Owner $new $current $j.token locked }
+function Get-NetTCPConnection($State){}
+function Stop-Service($Name,$ErrorAction){
+ Require $script:scm.running 'double stop'
+ $script:scm.running=$false
+ $script:scm.id=0
+ $script:calls+='stop'
+}
+function SetCommand($cmd){
+ Require (!$script:scm.running) 'overlap'
+ $dir=(ParseCommand $cmd).root
+ Require ($dir -cin $current,$rescue) 'untrusted host'
+ $script:scm.line=$cmd
+ $script:scm.root=$dir
+ $script:calls+='config'
+}
+function Start-Service($Name){
+ Require (!$script:scm.running) 'double start'
+ $script:scm.id=84
+ $script:scm.running=$true
+ $script:calls+='start'
+}
+$Action='Switch'
+Require ((Transition $j (ServiceInfo)) -ceq 'STARTED_LOCKED') 'switch'
+Deny { Transition $j (ServiceInfo) } '首次切换'
+$Action='Rollback'
+Put "$old/$archive" 'changed'
+Deny { Transition $j (ServiceInfo) } '漂移'
+Put "$old/$archive" '[{"old":true}]'
+Require ((Transition $j (ServiceInfo)) -ceq 'STARTED_LOCKED') 'rollback'
+Require ($script:scm.root -ceq $rescue -and ($script:calls -join ',') -ceq 'stop,config,start,stop,config,start') 'service sequence'
+$Action='Verify'
+Require ((Transition $j (ServiceInfo)) -ceq 'VERIFIED') 'verify'
+NoLock $new $current
+Owner $old $source $j.oldToken check
+$Action='Rollback'
+Deny { Transition $j (ServiceInfo) } '开放写入'
+Require ((StageFor Rollback $false $source $false $true $false) -ceq $rescue) 'stopped recovery'
+Require ($script:neg -ge 20) 'negative coverage'
+"migration_fixture=PASS negatives=$script:neg links=6 switch=1 rollback=1 sealed=1"

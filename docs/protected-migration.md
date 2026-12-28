@@ -1,0 +1,77 @@
+# 受管发布器迁至保护根
+
+本工具仅供获得现场维护批准的管理员使用。本次交付只做离线模拟。没有启动应用、授权绑定、修改旧 master、签名、自动恢复或自动提权功能。不要在共享目录启动管理员终端、Git、脚本或程序。不要把以下命令串成无人值守脚本。每一步查看结果再继续。
+
+## 信任与前提
+
+* 从独立可信渠道取得已审阅的 scripts/protected-migration.ps1，按交接的 SHA256 用 Get-FileHash 核对。由管理员预先放在 C:\Program Files\RHospitalMigration，工具及目录仅 SYSTEM、Administrators 或 TrustedInstaller 可写，运行用户只读。不得从旧目录复制。用全新的 64 位 PowerShell 7.4 或更高版本，使用 -NoProfile。从该可信目录运行。确认系统盘本地 NTFS、系统工具、模块搜索路径、临时目录、Git for Windows、Git Credential Manager、Framework64 v4 编译器及交互用户的 Node、Git、PowerShell 路径和配置可信。Git 凭据需已能非交互只读访问指定远端。清除影响运行的覆盖环境，核对交互用户与机器均无后台授权、路径覆盖、Git 重定向或 Node 注入。不得关闭证书检查或给共享根加 safe.directory。
+* 仅接受 RHospitalReleaseConsole 独立 LocalSystem 宿主，运行用户按域名反斜线用户名和 SID 核准。唯一监听地址 192.168.20.218:8787，宿主、Windows PowerShell、Node 父子关系须匹配。项目参数固定 C:\workspace\hospital-backend，仅比较字符串。旧根 C:\workspace\rhospital-release-publisher 保持 master 265664d 前缀，完整值纳入核准摘要。旧运行目录 .service\releases\5362f22c34a8，宿主 .service\RHospitalReleaseConsoleService.build.exe。工具不调用旧根 Git，不运行旧程序，不迁移旧程序文件。旧进程自行响应版本与任务 GET。旧目录不具备信任，需安排独占维护窗口、隔离其他写入者及访问入口，保留旧根与独立只读备份。若无法落实，停止。
+* 新安装 C:\Program Files\RHospitalPublisher 必须不存在。新 master 和运行工作树固定 896575e3cd721b221a6f720a676b9f9d8a100b8e，树 a056971a59f6dfd689f296378fc5e19c2e8ee58c。回退工作树固定 5362f22c34a831fecadd151e66e29787d5a7c338。只从 sunshaoxuan/rhospital-release-publisher 全新 HTTPS 克隆，在两份分离工作树各自编译。两个运行目录共享新根状态。既有 update-publisher.ps1 未更改。
+* 运行用户保持原交互会话，确认 Git 信任精确指向新根及两个完整分离工作树路径。受保护目录由管理员组持有，必要时由运行用户在受信个人 Git 配置中逐个添加这三个精确 safe.directory，禁止通配符。保持原认证令牌、诊断凭据所属用户及机器。工具不解密 CLIXML、不读取应用或更新令牌。若需变更凭据或其他环境，另行审批。新根只给运行用户读取和执行，允许写历史、任务、预建 release-console.log、证据目录及创建原生锁目录，宿主程序、service-host.log、Git、代码、诊断、迁移记录、首装标记与归档不授予运行用户写权限。不得扩大到整个 .service。
+
+## 分阶段执行
+
+两个角色均在各自可信控制台设置下列变量。每次调用使用独立进程，退出码非零立即停止。默认 Preflight 由已有管理员窗口执行，仅检查和打印，不创建目录、锁、回执或更改服务。
+
+~~~powershell
+$ps7 = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$tool = 'C:\Program Files\RHospitalMigration\protected-migration.ps1'
+Set-Location 'C:\Program Files\RHospitalMigration'
+& $ps7 -NoProfile -NonInteractive -File $tool
+~~~
+
+核对输出 sid、fingerprint、state 和 files。将已独立核准的旧主分支、SCM、完整运行源、旧宿主及各文件摘要同可信备份核对，禁止直接把未核准的现场输出自动传给后续动作。没有可核对依据时停止。两个窗口均以核准的真实值替换以下占位符。
+
+~~~powershell
+$pin = @('-Approved','<核准的64位小写fingerprint>','-UserSid','<交互用户SID>')
+~~~
+
+1. 管理员准备。期望 PREPARED。旧服务仍运行。核对新根 .service\migration.json 中的身份、状态摘要和两份新宿主摘要。新根已锁定。此时由运行用户确认仅在新根与运行工作树执行的只读 Git 版本查询能读到预期 HEAD。未满足前不得继续。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action Prepare @pin
+~~~
+
+2. 原交互用户在非提升窗口建立旧锁及屏障。期望 FENCED。这是唯一正常写旧根的阶段，使用与宿主相同的 publisher-operation.lock\owner.json 和 publisher-update-令牌.guard 协议。不得用管理员替代。禁止其他维护者同时执行。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action Fence @pin
+~~~
+
+3. 管理员切换。再次核对旧屏障已被版本接口看见、无在途、PID 和原始文件摘要。仅在旧服务已停、端口空闲后改同一 SCM 项。为避免启动时捕获脏版本，在停机状态撤新屏障，保留新根 update 锁。期望 STARTED_LOCKED。此结果只代表已启动，尚未开放。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action Switch @pin
+~~~
+
+4. 监听就绪后管理员验证。核对启动身份、端口、版本、协议、任务空闲、原始状态和宿主。成功后先创建 migration.json.sealed 再释放新锁，期望 VERIFIED。保留旧锁和旧屏障，禁止再启动旧根。保留迁移记录用于审计。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action Verify @pin
+~~~
+
+## 停止与恢复
+
+* 准备失败时旧服务不变。保留不完整目标待管理员审查，禁止合并目录或覆盖重做。若仅已 Fence，且没有 migration.json.started，原 PID 和配置均未变，原普通用户可执行下列取消命令，期望 CANCELLED。它只解除本批旧屏障和锁，新根继续隔离。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action CancelFence @pin
+~~~
+
+* 若 Switch 停机前失败且原服务仍以相同 PID 运行，查清原因后可显式再次 Switch。若已停机或新服务启动失败且有 started，先确认无孤立进程、无其他监听者、无写入、两端锁完整。管理员可执行下列回退命令。仅使用新根重新编译的 5362f22c34a8，重新读取同一套数据，不复制旧状态，不启动旧根。期望 STARTED_LOCKED，监听就绪后再单独执行 Verify。配置失败且仍停机时，排除故障后可再次显式 Rollback。
+
+~~~powershell
+& $ps7 -NoProfile -NonInteractive -File $tool -Action Rollback @pin
+~~~
+
+* 服务刚启动尚未就绪时可等待后再次显式 Verify。已有 sealed、任何状态增删或字节变化、任务不空、版本或锁不符、无法证明服务身份时禁止回退。保留双根和现场日志，隔离入口，转人工按最新状态向前恢复。若 sealed 后锁释放失败也按已开放处理，绝不能手工删锁或把 SCM 指回共享位置。
+* 拒绝任何未决后台标记、已有绑定、未知状态或非原生空任务文件。三个 JSON 文件使用直达安装根的绝对文件符号链接，诊断链接直达安装根 .service\semantic-diagnostics.clixml。两个 Junction 必须分别直达旧 .service\releases\a6d00c10be50 下同名 .runtime-status、.supplemental-verifications。只遍历实际物理目录，逐文件按原始字节复制到新 .service\evidence 后重新建链接。保留 .release-history.json.admin-first-install 和可选 .release-history.json.admin-reviewed-v1。原配置必须与两个可信检出的配置同字节。旧日志、历史工作树留在原地，禁止向新根导入旧 Git 或宿主。
+* 后续更新仍由管理员通过新根正式更新流程进行。每份新分离树需预置运行用户精确 Git 信任和仅 release-console.log 的写权限。现有更新器不会自动预建该 ACL，未安排可信管理员在启动前完成日志配置时禁止直接更新。禁止把程序目录整体改为可写。归档历史如需在根目录创建或原子替换文件，须先解决该独立写权限需求，不能扩大运行用户对程序根的写权限。
+
+## 离线验证
+
+装有 Node 和 PowerShell 7.4 的独立开发目录中执行 node --test test/protectedMigration.test.js。夹具只加载函数和句柄类型，在临时目录模拟 Windows 链接元数据、SCM、监听与服务动作。Linux 使用真实符号链接，Junction 类型由替身提供。不会调用工具入口、任何真实服务、克隆、提权或 ACL 写入。此证据不覆盖 Windows 原生句柄、继承权限、真实进程、登录令牌、凭据、服务重启或未来更新。
+
+### 后续更新的日志准备位置
+
+后续经独立批准的更新窗口内，管理员可在可信新根的更新器中用 PowerShell 调试器设置一次性断点，位置为新工作树及宿主建好之后、首次 Stop-Service 之前。暂停后先确认新工作树实际提交、目录所有者、无重解析点、无额外文件，目标为该新工作树 .service\release-console.log。只对尚不存在的该文件用 FileMode.CreateNew 预建空文件，并仅加已核准 SID 的 Write 权限。核对宿主文件、父目录与 service-host.log 无用户写权限后才继续原生流程。不能使用断点或无法满足这些前提时停止，不跳过任何原生检查。此操作不属于本次迁移工具的执行范围。
