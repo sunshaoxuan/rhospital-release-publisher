@@ -292,3 +292,30 @@ admin-health 请求和 evidence 增加部署返回的 deploymentId。admin-rollb
 ### 后台正式镜像回执一致性
 
 同一不可变 imageId 的 jarSha256 必须一致。发布器对当前保留的全部后台正式成功回执建立对应关系，包括早于最新基线的记录。只计入 admin、dryRun 为 false、EXECUTED、完整部署及健康成功的 production 后台回执。不同镜像 ID 独立核对，同 ID 同摘要可重复，版本号等原门禁仍有效。未决记录继续按原规则阻断。无新增协议字段或驱动动作。
+
+## 独立后台站点执行协议 admin-execution/v2
+
+[离线对接示例](admin-source-v2.example.json)是字段集合。各段分别放置，不能把整个示例作为授权或应用声明。示例入口和端口仅用于展示，实际由应用声明，示例授权已过期。v1 保留原路径、字段、校验与回滚。v2 只支持明确配置的独立源，不自动识别或降级。
+
+### 应用提供的三个文件
+
+* 将 plugin 放入 release/publisher/admin.json。沿用 release-plugin/v1，target 为 admin，migrations 为空。每个单元只含 id、phase、requires、inputs、run。仅 source 阶段，能力恰为 engine-context@1 与 node-test@1，run.kind 为 node-test，protocol 为 tap-v1，超时 1 至 3600 秒。入口必须属于本单元输入。所有候选文件含声明和影响文件必须各自命中唯一 coverage 规则，规则指定的每个单元都须拥有该文件。只允许当前树存在的路径与有效前缀。所有声明的检查交给固定驱动，发布器不导入应用模块或执行 npm、Maven、任意脚本。驱动必须在独立沙箱内完成受信检查，无法隔离时拒绝，不能在发布器宿主上执行仓库命令。
+* 将 execution 放入 release/publisher/admin-execution.json。protocol 为 admin-execution/v2，target 为 admin。baseline 为上次同源成功的完整提交，显式首装才可填 null。steps 必须按示例逐项声明六个受限动作，不补步骤、不接受命令字段。build.kind 为 site-archive，artifact 为未纳入 Git 的单个非空 .tar.gz 归档，dockerfile 为已提交文件，二者都位于 context 子目录。路径均从工作树根起算，只允许字母数字、下划线、点、短横线及目录分隔符 /，不含空段、上级路径、链接、设备名、Git 控制路径或大小写别名。只允许普通 Git 文件，禁止子模块。runtime.service 固定 hospital-admin，port 为 1 至 65535，health 为站内绝对路径，status 为 200 至 299。database 仅 none，rollback 仅 stop。此版本不支持迁移、跨源恢复或自动回滚。
+* 将 impact 放入 release/release-impact.json。每次提交更新 assessmentId，首次覆盖除影响文件外的整个树，后续覆盖同源基线到候选的实际差异，含删除及重命名两端。databaseImpact 为 none。requiredChecks 精确包含六项固定步骤和所有单元 ID，不得遗漏或重复，原因按现有标准填写。发布器按授权提交读取 Git 对象并复核影响评估。以上声明不接收运维路径或驱动参数。
+
+### 固定驱动的 admin-action/v2
+
+运维预置独立受信 .cjs，发布器按授权摘要核对，以当前 Node 直接运行，cwd 为独立分离工作树。单次 300 秒，标准输出不超过 65536 字节。stdin 一份 JSON，每步包含 protocol 为 admin-action/v2、随机 requestId、action、target 为 admin、mode 为 production、commit、tree、sourceId、image、previous、firstInstall、topology、build、runtime、planDigest。image 为 hospital-admin 加冒号和授权 tag。sourceId 为授权 origin 精确 UTF-8 字符串的 SHA256。仅 admin-source 另带 plugin。制品、镜像、部署生成后后续请求依次带 artifactSha256、imageId、deploymentId。无 shell、包管理器参数、授权文件或请求侧路径。
+
+stdout 只返回 JSON，精确回显 protocol、requestId、action、target、mode、commit，另有 state 为 PASS 和以下 evidence 对象。字段不得增减，失败应非零退出，禁止输出凭据。驱动须独立验证实际结果，不能复制输入代替测量。所有 SHA256 均为小写 64 位十六进制，imageId 为 sha256: 后接同格式摘要。
+
+| action | evidence 精确字段与语义 |
+| --- | --- |
+| admin-source | sourceId、tree、manifestDigest、checks。manifestDigest 为 plugin 对象递归按键升序后 JSON.stringify 紧凑 UTF-8 的 SHA256，数组保序。checks 按 units 顺序逐项返回仅含 id 和 state 为 PASS 的对象 |
+| admin-package | artifact 为声明路径，artifactSha256 为归档原始字节摘要。沙箱只可导出这一文件，不得留下依赖目录或修改源码 |
+| admin-image | image、imageId、artifactSha256。使用指定上下文与 Dockerfile 在隔离环境构建，核对实际镜像及其制品，不得在宿主执行 Dockerfile 指令 |
+| admin-preflight | previous、topology、backupReady 和 ledgerClean 均须核实，后两项为 true。首装另须 instanceAbsent 和 residueAbsent 均为 true |
+| admin-deploy | deploymentId 等于本步 requestId，另含 topology、exclusiveCreated、imageId、artifactSha256。exclusiveCreated 与 firstInstall 布尔值一致。部署前在互斥区复核，首装排他创建，升级只替换 previous 指向的同源实例 |
+| admin-health | deploymentId、imageId、artifactSha256、service、port、health、status。以实际运行实例和实测 HTTP 结果核对声明 |
+
+topology 使用前述八项或显式 admin-install/v2 完整证据结构，预检与部署各自验证。归档解析、镜像内制品核对和现场事实由受信驱动负责。处理归档须拒绝绝对路径、逃逸、链接和设备条目。发布器不会解包，检查工作树文件集合、Git blob、归档字节与逐步回执。正式 admin-release/v2 使用 artifactSha256，不伪造 jarSha256。同一不可变镜像在留存正式成功记录中的摘要必须一致。健康不符、身份不明或写入后失去证据均进入人工复核。

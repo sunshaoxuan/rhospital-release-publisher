@@ -1,3 +1,4 @@
+const independentAdmin = require('./adminSourceV2');
 const adminRelease = require('./adminRelease');
 const {validatePlugin, isEnvironmentOperationId} = require('./releasePlugin');
 const {resolvePluginContextFile} = require('./releasePluginCandidate');
@@ -357,6 +358,7 @@ function firstHistoryFile(env) {
 
 function firstHistory(env, reservation) {
   const file = firstHistoryFile(env);
+  if(fs.lstatSync(file+'.admin-v2-pending',{throwIfNoEntry:false}))throw Error('独立后台写入未决，须人工复核');
   const marker = file+'.admin-first-install';
   if (reservation) {
     if (!firstReservations.has(reservation) || !fs.lstatSync(marker).isFile() ||
@@ -408,6 +410,7 @@ function reserveAdminFirst(projectRoot,request,env,jobId,checkOwner) {
 
 function createAdminPlan(projectRoot, request, env, reservation,allowReadOnly=false) {
   assertNoReleaseTargetOverrides(request);
+  if(fs.lstatSync(historyFile(env)+'.admin-v2-pending',{throwIfNoEntry:false}))throw Error('独立后台写入未决');
   const history = request.adminFirstInstall ? firstHistory(env,reservation) : readReleaseHistoryAll(projectRoot,env);
   const commit = remoteMaster(projectRoot);
   const {analysis,auth} = adminRelease.bind(projectRoot,env,request,history,commit,allowReadOnly);
@@ -443,7 +446,27 @@ function createAdminPlan(projectRoot, request, env, reservation,allowReadOnly=fa
     steps:adminRelease.steps(data.spec,request.dryRun),guardrails:['仅操作 hospital-admin，禁止替换游戏或回滚共享数据库']};
 }
 
+function independentHistory(env,owner) {
+  const file=firstHistoryFile(env);
+  const pending=file+'.admin-v2-pending';
+  const marker=fs.lstatSync(pending,{throwIfNoEntry:false});
+  if(owner ? !marker?.isFile() || marker.nlink!==1 || fs.readFileSync(pending,'utf8')!==owner : marker)
+    throw Error('独立后台写入未决或占用漂移，须人工复核');
+  const history=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(!Array.isArray(history) || fs.lstatSync(file).nlink!==1 ||
+    fs.lstatSync(file+'.admin-first-install',{throwIfNoEntry:false}) ||
+    history.some(h=>!h || (!Object.hasOwn(h,'releaseTarget') && !provenLegacyGame(h)) ||
+      (Object.hasOwn(h,'releaseTarget') && !['game','forum','admin'].includes(h.releaseTarget)) ||
+      typeof h.dryRun!=='boolean' || typeof h.status!=='string' ||
+      (h.releaseTarget!=='admin' && h.adminReceipt!=null) ||
+      (h.releaseTarget==='admin' && h.dryRun && (h.status!=='DRY_RUN'||h.adminReceipt?.mode!=='fixture'))))
+    throw Error('共享历史或占用异常，请人工复核');
+  return history;
+}
+
 function createPlan(projectRoot, request, env = process.env, phase='preview') {
+  if(independentAdmin.selected(request,env))
+    return independentAdmin.plan(env,request,independentHistory(env),resolveReleaseImpactAssessment,phase==='request').result;
   adminRelease.validateFirstRequest(request,phase==='preview');
   if (validateReleaseTarget(request.releaseTarget) === 'admin')
     return createAdminPlan(projectRoot,request,env,undefined,phase==='preview');
@@ -1774,6 +1797,41 @@ function releaseStep({
 }
 
 async function executePlan(projectRoot, request, env = process.env, options = {}) {
+  if(independentAdmin.selected(request,env)){
+    const pending=firstHistoryFile(env)+'.admin-v2-pending';
+    let owner;
+    const read=()=>{
+      options.checkOwner();
+      if(firstHistoryFile(env)+'.admin-v2-pending'!==pending)throw Error('历史位置漂移');
+      return independentHistory(env,owner);
+    };
+    const reserve=()=>{
+      const value=JSON.stringify({jobId:options.jobId,planDigest:request.planDigest,nonce:crypto.randomUUID()});
+      writeExclusive(pending,value);
+      owner=value;
+    };
+    const result=await independentAdmin.execute(projectRoot,env,request,read,resolveReleaseImpactAssessment,{...options,reserve});
+    const entry=buildHistoryEntry(result.status,result.plan,result.logs,result.completedStepKeys);
+    try{
+      const entries=read();
+      if(result.status==='EXECUTED'){
+        independentAdmin.plan(env,request,entries,resolveReleaseImpactAssessment,true);
+        adminRelease.latest([entry,...entries]);
+      }
+      const file=firstHistoryFile(env);
+      const tmp=file+'.'+crypto.randomUUID()+'.tmp';
+      writeExclusive(tmp,JSON.stringify([entry,...entries],null,2)+'\n');
+      if(!adminRelease.same(read(),entries))throw Error('登记前历史漂移');
+      fs.renameSync(tmp,file);
+      if(owner && result.status==='EXECUTED')fs.unlinkSync(pending);
+      clearReleaseChangeAnalysisCache();
+      result.historyEntryId=entry.id;
+    }catch(error){
+      result.status='RECOVERY_REQUIRED';
+      result.logs.push('独立后台登记失败，请人工复核 '+error.message);
+    }
+    return result;
+  }
   adminRelease.validateFirstRequest(request);
   if (validateReleaseTarget(request.releaseTarget) === 'admin') {
     const reservation = options.adminReservation;
@@ -2559,6 +2617,7 @@ function remoteMaster(projectRoot, gitRunner = spawnSync) {
 }
 
 function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, gitRunner = spawnSync) {
+  if(independentAdmin.selected(request,env))return createPlan(projectRoot,request,env).changeAnalysis;
   adminRelease.validateFirstRequest(request);
   if (validateReleaseTarget(request.releaseTarget) === 'admin') {
     assertNoReleaseTargetOverrides(request);

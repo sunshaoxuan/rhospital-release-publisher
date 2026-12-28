@@ -113,7 +113,12 @@ test('admin owns its fixtures once and does not consume game evidence',()=>{
  const files=['test/adminRelease.test.js','docs/design/admin.example.json','test/fixtures/admin/driver.cjs'];
  const checks=planChanges('publisher',[...files,...files]).checks;
  assert.deepEqual(checks.map(c=>c.key),['publisher-admin']);
- assert.deepEqual(checks[0].tests,[files[0]]);
+ assert.deepEqual(checks[0].tests,[files[0],'test/adminSourceV2.test.js']);
+ for(const file of ['test/adminSourceV2.test.js','test/fixtures/admin/site.cjs','docs/design/admin-source-v2.example.json']){
+  assert.deepEqual(keys([file,file]),['publisher-admin']);
+  assert(checks[0].inputs.includes(file));
+ }
+ assert.deepEqual(keys(['src/adminSourceV2.js']),['publisher-admin','publisher-console','publisher-recovery','publisher-plugin','publisher-plan','publisher-source']);
  for(const file of [...files,'server.js','src/releaseJobStore.js','src/releaseConsoleView.js','src/releaseOutcomeStatus.js','docs/design/admin-first-install.example.json','src/adminRelease.js','src/releasePluginCandidate.js'])assert(checks[0].inputs.includes(file));
  assert(!checks[0].inputs.some(f=>f.startsWith('docs/evidence/')));
  assert.deepEqual(keys(['src/adminRelease.js']),['publisher-admin','publisher-plugin','publisher-source']);

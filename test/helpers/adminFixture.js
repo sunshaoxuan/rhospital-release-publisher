@@ -121,7 +121,7 @@ async function managed(f) {
    await new Promise(resolve=>{child.once('exit',resolve);child.kill();});
   },
   async call(route,body,method='GET',headers={}){
-   if(f.bound && route==='execute'){
+   if((f.bound || f.site) && route==='execute'){
     return new Promise((resolve,reject)=>{
      const request=require('node:http').request(url+'/api/execute',{method:'POST',
       headers:{'content-type':'application/json',...headers}},res=>{

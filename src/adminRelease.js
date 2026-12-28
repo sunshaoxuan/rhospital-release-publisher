@@ -191,7 +191,7 @@ function installEnvironment(env,serviceDir,pin) {
   return Object.defineProperty({...env},installation,{value:read});
 }
 
-function assertInstallCaller(req,body,env) {
+function assertInstallCaller(req,body,env,protectedBytes) {
   const {remoteAddress,localAddress,localPort} = req.socket;
   const host = localAddress?.includes(':') ? '['+localAddress+']' : localAddress;
   const proof = req.headers['x-rhospital-admin-install'];
@@ -200,7 +200,7 @@ function assertInstallCaller(req,body,env) {
       !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']||'') ||
       Object.keys(req.headers).some(k=>/^(?:origin$|referer$|sec-fetch-|forwarded|x-forwarded|x-real-ip|via$|proxy-)/i.test(k)) ||
       !digest.test(body.adminPreviewDigest||'') || typeof proof!=='string' || !digest.test(proof)) deny();
-  const {bytes} = env[installation]();
+  const bytes = protectedBytes || env[installation]().bytes;
   const key = crypto.createHash('sha256').update('admin-install-key/v1\n').update(bytes).digest();
   const expected = crypto.createHmac('sha256',key).update('POST /api/execute\n'+body.adminPreviewDigest).digest();
   if (!crypto.timingSafeEqual(expected,Buffer.from(proof,'hex'))) deny();
@@ -226,23 +226,29 @@ function validateFirstRequest(request,allowReadOnly=false) {
 
 function checkImageHistory(history,candidate) {
   const jars = new Map();
-  function remember({imageId,jarSha256}) {
+  function remember(r) {
+    const {imageId}=r;
+    const jarSha256=r.protocol==='admin-release/v2'?r.artifactSha256:r.jarSha256;
     requireAdmin(!jars.has(imageId) || jars.get(imageId)===jarSha256,
-      '同一后台镜像 imageId 对应不同 jarSha256，请人工复核');
+      '同一后台镜像 imageId 对应不同 jarSha256 或 artifactSha256，请人工复核');
     jars.set(imageId,jarSha256);
   }
   for (const h of history) {
     const r = h.adminReceipt;
     if (h.releaseTarget==='admin' && h.dryRun===false && h.status==='EXECUTED' &&
-        h.includeStackDeploy===true && r?.protocol==='admin-release/v1' && r.target==='admin' &&
+        h.includeStackDeploy===true && ['admin-release/v1','admin-release/v2'].includes(r?.protocol) && r.target==='admin' &&
         r.mode==='production' && r.healthy===true && Array.isArray(h.completedStepKeys) &&
         h.completedStepKeys.includes('admin-health') &&
         typeof r.imageId==='string' && imageId.test(r.imageId) &&
-        typeof r.jarSha256==='string' && digest.test(r.jarSha256)) remember(r);
+        validArtifact(r)) remember(r);
   }
   if (candidate) remember(candidate);
 }
 
+function validArtifact(r) {
+  const key=r.protocol==='admin-release/v2'?'artifactSha256':'jarSha256';
+  return typeof r[key]==='string' && digest.test(r[key]) && !Object.hasOwn(r,key==='jarSha256'?'artifactSha256':'jarSha256');
+}
 function latest(history,candidate) {
   requireAdmin(!history.some(h=>h.id==='history-read-error'),'历史不可读');
   const entry = history.find(h => h.releaseTarget === 'admin' && h.dryRun === false &&
@@ -250,13 +256,29 @@ function latest(history,candidate) {
   if (!entry) return null;
   const r = entry.adminReceipt;
   requireAdmin(entry.status === 'EXECUTED' && entry.includeStackDeploy === true &&
-    r?.protocol === 'admin-release/v1' && r.target === 'admin' && r.mode === 'production' &&
+    ['admin-release/v1','admin-release/v2'].includes(r?.protocol) && r.target === 'admin' && r.mode === 'production' &&
     r.commit === entry.releaseCommit && sha.test(r.commit) && sha.test(r.tree) &&
     r.image === service + ':' + entry.appTag && entry.imageTag === r.image && typeof r.imageId==='string' && imageId.test(r.imageId) &&
-    typeof r.jarSha256==='string' && digest.test(r.jarSha256) && r.healthy === true &&
+    validArtifact(r) && r.healthy === true &&
     Array.isArray(entry.completedStepKeys) && entry.completedStepKeys.includes('admin-health'),
     '上次后台发布待复核或缺少完整成功身份');
-  if (r.firstInstall === true) {
+  if (r.protocol==='admin-release/v2') {
+    requireAdmin([r.sourceId,r.planDigest,r.authorizationDigest,r.executionDigest,r.manifestDigest].every(x=>typeof x==='string' && digest.test(x)) &&
+      same(entry.completedStepKeys,fixed) && same(r.actions?.map(a=>a.action),fixed) &&
+      r.source?.sourceId===r.sourceId && r.source.tree===r.tree && r.source.manifestDigest===r.manifestDigest &&
+      r.source.checks?.length && r.source.checks.every(c=>c.state==='PASS') &&
+      r.firstInstall===(r.baseline===null) && (r.firstInstall || sha.test(r.baseline)) &&
+      validTopology(r.topology,true) && same(r.topology,r.preflight?.topology) &&
+      r.preflight.backupReady===true && r.preflight.ledgerClean===true &&
+      (r.firstInstall?r.preflight.instanceAbsent===true && r.preflight.residueAbsent===true && r.preflight.previous===null:
+        r.preflight.previous?.sourceId===r.sourceId && r.preflight.previous.commit===r.baseline) &&
+      r.deploymentId && r.deploymentId===r.actions.find(x=>x.action==='admin-deploy').requestId &&
+      same(r.deploy,{deploymentId:r.deploymentId,topology:r.topology,exclusiveCreated:r.firstInstall,
+        imageId:r.imageId,artifactSha256:r.artifactSha256}) &&
+      r.runtime?.service===service && Number.isInteger(r.runtime.status) && r.runtime.status>=200 && r.runtime.status<300 &&
+      same(r.health,{...r.runtime,deploymentId:r.deploymentId,imageId:r.imageId,artifactSha256:r.artifactSha256}),
+      '独立源成功回执不完整');
+  } else if (r.firstInstall === true) {
     requireAdmin(r.baseline === null && r.instanceAbsent === true && r.residueAbsent === true &&
       r.exclusiveCreated === true && typeof r.deploymentId==='string' && r.deploymentId &&
       Number.isInteger(r.healthStatus) && r.healthStatus>=200 && r.healthStatus<300 &&
@@ -385,6 +407,8 @@ function bind(root,env,request,history,commit,allowReadOnly=false) {
     !request.remoteRehearsal && !request.recoveryTicket && !request.boundary &&
     !Object.hasOwn(request,'fixtureComparison'),'后台请求模式无效');
   const last = latest(history);
+  requireAdmin(!history.some(h=>h.releaseTarget==='admin' && h.dryRun!==true &&
+    h.adminReceipt?.protocol==='admin-release/v2'),'独立源历史禁止回退旧源');
   const candidate = readCandidate(root,commit), {spec} = candidate;
   if (!last) requireAdmin(!history.some(h=>h.releaseTarget==='admin' && h.dryRun!==true),'已有后台历史，禁止按首次接入处理');
   if (request.adminFirstInstall) requireAdmin(!last && !spec.fixture && spec.firstInstall &&
@@ -634,4 +658,4 @@ function checkMigrations(migrations,history,mode) {
   for (const item of migrations) requireAdmin(!seen.has(item.file) && !seen.has(item.sha256),'共享迁移已有回执 ' + item.file);
 }
 
-module.exports = {installEnvironment,assertInstallCaller,validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};
+module.exports = {fields,same,requireAdmin,validTopology,invoke,installEnvironment,assertInstallCaller,validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};

@@ -297,3 +297,12 @@ previewFile 为应用目录和版本目录之外、已存在的规范本地绝�
 ### 后台镜像与 JAR 回执冲突
 
 选基线时检查全部留存后台正式成功回执。正式 admin-image 返回后立即核对 imageId 与 jarSha256，冲突时停止，不进入预检。迁移、部署前重新读取，健康完成及登记成功前再核对。写入后发现冲突须人工复核，不能记为成功。演练、非成功和其他目标不充当正式成功证据，未决保护仍生效。旧记录矛盾时只读核对原始镜像与制品凭据，不覆盖历史，不自动重试或回滚。已不在留存历史中的内容不在比对范围。
+
+### 独立 rhospital-admin 站点交接（默认关闭）
+
+参见[独立后台执行标准](design/release-plugin-producer-v1.md)及[字段示例](design/admin-source-v2.example.json)。此交付不配置服务、不发放授权。应用选择构建内容与测试，运维提供已验证、能隔离执行并核对制品的固定驱动。真实环境尚未验证。
+
+1. 受信运维在应用与发布器之外保护独立授权文件、驱动及其父目录，限制读取写入，禁止软硬链接。授权为示例 authorization 单独的 UTF-8 JSON。服务启动进程显式提供 RELEASE_PUBLISHER_ADMIN_V2_FILE 规范绝对路径和 RELEASE_PUBLISHER_ADMIN_V2_SHA256 文件原始字节摘要，二者缺一拒绝，Node 启动即移出子进程环境。与旧授权、首装绑定、只读材料互斥。无需修改全局环境变量。仅运维可信 Git 配置、凭据和目录可用，禁止应用控制 Git 配置或过滤器。Unix 授权文件限属主读取，Windows ACL 由运维独立核验。
+2. root 是独立完整克隆的规范绝对路径，origin 为精确 HTTPS 仓库地址，末段 rhospital-admin 或 rhospital-admin.git。离线测试可用同名规范绝对本地仓库。运维提前同步对象。candidate 与 tree 为 origin/master 的完整提交及其树，tag 为新标签。driver 和 driverSha256 固定外部驱动及原始摘要，expiresAt 为 UTC ISO 毫秒时间，nonce 为每次独立随机 32 字节的小写十六进制。授权必须明确 production、admin 和 topology。既有共享历史必须可读。只允许无正式后台记录时 firstInstall 为 true 且 previous 为 null。升级需 firstInstall 为 false，previous 精确提供上次成功的 sourceId、commit、image、imageId、artifactSha256。同源须为严格祖先。旧源、历史矛盾、未决或来源不明只报告，不能清空历史、手工补写成功或自动跨源恢复。
+3. 将示例 request 作为 POST /api/plan 正文。POST /api/changes 使用同一正文时按独立源分析。dryRun 为 false 描述待执行计划，计划请求不启动驱动。执行只能在单独获准后使用 POST /api/execute，原正文仅追加 planDigest 取自本次计划。仅服务本机直接 application/json，禁止代理与浏览器。沿用上文 X-RHospital-Admin-Install 证明算法，原始材料换为独立 v2 授权字节，消息末段换为 planDigest。新授权或历史、候选变化须重新预览。请求不能指定源、目录、分支、命令、驱动或步骤。
+4. 服务复用同一任务锁、任务存储和规范历史。独立源创建、核对与清理同一任务分离工作树。写入前独占历史文件旁 .admin-v2-pending，成功落盘才解除。中断、部署或登记异常保留证据并停止，不自动重试或跨源回滚。遇到旧源历史时需另行裁决来源交接，当前版本不提供迁移或清理入口。
