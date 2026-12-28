@@ -144,6 +144,12 @@ const topology = Object.freeze({
   requiredResourcesReachable:true, noNewEnvironment:true, databasePortsPrivate:true, resourcePortsPrivate:true
 });
 
+const apiOnly=Object.freeze({scope:'admin-api-only/v1',sameExistingEnvironment:true,
+  separateContainers:true,internalNetwork:true,noNewEnvironment:true,resourcePortsPrivate:true,
+  databaseAccess:false,apiAvailabilityRequired:false});
+function validV2Topology(value){
+  return value?.scope===apiOnly.scope ? same(value,apiOnly) : validTopology(value,true);
+}
 function validTopology(value,allowScoped) {
   if (same(value,topology)) return true;
   if (!allowScoped || value?.scope!=='admin-install/v2' || typeof value.beforeSha256!=='string' ||
@@ -253,6 +259,14 @@ function latest(history,candidate,trust) {
   const crossing=require('./adminHandover');
   const all=history;
   history=crossing.partition(all,trust,candidate);
+  for(const item of history){
+    const r=item.adminReceipt;
+    if(item.releaseTarget!=='admin' || item.dryRun!==false || item.status!=='EXECUTED' ||
+       r?.protocol!=='admin-release/v2')continue;
+    requireAdmin(validV2Topology(r.topology) && same(r.topology,r.preflight?.topology) &&
+      same(r.topology,r.deploy?.topology) && (r.topology.scope!==apiOnly.scope || r.database==='none'),
+      '独立后台拓扑或数据库回执不一致');
+  }
   requireAdmin(!history.some(h=>h.id==='history-read-error'),'历史不可读');
   const entry = history.find(h => h.releaseTarget === 'admin' && h.dryRun === false &&
     ['EXECUTED','RECOVERY_REQUIRED','INTERRUPTED'].includes(h.status));
@@ -272,7 +286,7 @@ function latest(history,candidate,trust) {
       r.source?.sourceId===r.sourceId && r.source.tree===r.tree && r.source.manifestDigest===r.manifestDigest &&
       r.source.checks?.length && r.source.checks.every(c=>c.state==='PASS') &&
       r.firstInstall===(r.baseline===null) && (r.firstInstall || reviewed || sha.test(r.baseline)) &&
-      validTopology(r.topology,true) && same(r.topology,r.preflight?.topology) &&
+      validV2Topology(r.topology) && same(r.topology,r.preflight?.topology) &&
       r.preflight.backupReady===true && r.preflight.ledgerClean===true &&
       (r.firstInstall?r.preflight.instanceAbsent===true && r.preflight.residueAbsent===true && r.preflight.previous===null:
         reviewed?same(r.preflight.previous,trust.p.previous):
@@ -665,4 +679,4 @@ function checkMigrations(migrations,history,mode) {
   for (const item of migrations) requireAdmin(!seen.has(item.file) && !seen.has(item.sha256),'共享迁移已有回执 ' + item.file);
 }
 
-module.exports = {fields,same,requireAdmin,validTopology,invoke,installEnvironment,assertInstallCaller,validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};
+module.exports = {fields,same,requireAdmin,validTopology,validV2Topology,invoke,installEnvironment,assertInstallCaller,validateFirstRequest,checkMigrations,fixed,service,latest,bind,admit,steps,execute,candidatePaths,classify};

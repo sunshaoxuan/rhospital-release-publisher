@@ -342,3 +342,24 @@ topology 使用前述八项或显式 admin-install/v2 完整证据结构，预�
 **独立运行采集。** 计划仅做静态核对。执行时，在 Source 前、部署前和健康后分别以 before、deploy、after 调用独立采集器。Node 直接启动，工作目录为采集器所在目录，不传授权、驱动参数、预期镜像、预期制品、实例或凭据。stdin 为示例 observationRequest，approvalDigest 为 approval 的规范摘要，challenge 为每次新生成的 32 字节随机十六进制。stdout 仅含 body 与 signature，限 16 KiB，15 秒。body 回显 protocol、approvalDigest、phase、challenge，另含 observedAt、runtime、deploymentId。时间须在本次调用窗口和批准期内。前两次 runtime 严格等于 previous 且 deploymentId 为 null。末次要求相同环境与服务、不同的实测实例、实际新镜像 ID、核定新制品摘要及本次部署身份。采集须直接读取受控运行环境，缺少独立身份、不可读取制品或多实例不明确均失败。自报 PASS 无效。
 
 **部署约束。** 仅交接的 admin-deploy 输入新增 guard，含 approvalDigest、完整第二次签名响应的规范摘要 observationDigest 和 expected 旧运行五项身份。新受信驱动必须在环境互斥区内对真实当前实例逐项比较后才可替换，漂移时拒绝。部署 evidence 额外回传相同 guard。新制品必须与预核定值相同。成功 admin-release/v2 回执另含 handover.approvalDigest 和按序三份 observations。后续同源升级恢复普通提交基线，仍校验交接边界、原始档案、签名和同源前序链，不会重新赋予跨源权限。
+
+### 独立后台无数据库拓扑 admin-api-only/v1
+
+仅 admin-environment/v2 可显式选择以下封闭对象，适用于已审交接与后续同源发布。原八项和 admin-install/v2 完整声明仍可用。v1 不接受此对象，禁止拼接旧字段、缺项、真值转换或自动回退。
+
+```json
+{
+  "scope": "admin-api-only/v1",
+  "sameExistingEnvironment": true,
+  "separateContainers": true,
+  "internalNetwork": true,
+  "noNewEnvironment": true,
+  "resourcePortsPrivate": true,
+  "databaseAccess": false,
+  "apiAvailabilityRequired": false
+}
+```
+
+执行声明 database 与影响评估 databaseImpact 均须为 none，插件 migrations 为空。不得连接数据库或将游戏、API 可用性作为前置条件。保留本站的健康检查、目标隔离、备份、账本和部署身份门禁。驱动在 admin-preflight、admin-deploy 分别核实并返回与授权完全相等的 topology。admin-release/v2 留存 database 为 none 及两次拓扑回执，后续选取基线时检查历史中的正式 v2 成功记录，包含已审交接边界。旧拓扑的既有回执不要求补写新字段。更改授权需重新固定原始摘要，交接须重新审批，禁止修改已有签名或历史。
+
+[交接示例](admin-handover.example.json)的 authorization.topology 和 binding 展示此格式。示例为无效离线占位材料，binding 单独存放，禁止把整份示例作为授权。

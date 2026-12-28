@@ -97,9 +97,20 @@ function boundInstallEnvironment() {
 }
 const installEnv = boundInstallEnvironment();
 const independentAdmin=require('./src/adminSourceV2');
-if (installEnv && independentFile!==undefined) throw Error('独立后台与受管首装授权冲突');
-const independentEnv=independentFile===undefined && independentPin===undefined && trustFile===undefined && trustPin===undefined ? null :
-  independentAdmin.bind(process.env,independentFile,independentPin,trustFile,trustPin);
+function boundIndependentEnvironment(){
+  const values=[independentFile,independentPin,trustFile,trustPin];
+  if(values.every(value=>value===undefined))return null;
+  const serviceDir=path.dirname(publisherOperationLock);
+  const expected=path.join(serviceDir,'releases',publisherRuntimeVersion.commit.slice(0,12));
+  if(installEnv || !values.every(Boolean) || port!==8787 || path.relative(expected,__dirname) ||
+     path.relative(expected,fs.realpathSync(__dirname)) || process.env.RELEASE_PUBLISHER_HISTORY_FILE!==undefined ||
+     process.env.RELEASE_PUBLISHER_ADMIN_PREVIEW!==undefined || process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION!==undefined ||
+     require('./src/changeValidationGit').text(__dirname,'rev-parse','--abbrev-ref','HEAD')!=='HEAD')
+    throw Error('独立后台仅允许受管 8787 分离版本与独占绑定');
+  try{return independentAdmin.bind(process.env,...values,serviceDir);}
+  catch{throw Error('独立后台绑定、授权或信任文件无效');}
+}
+const independentEnv=boundIndependentEnvironment();
 function independentRequest(body){
   return independentAdmin.selected(body,independentEnv || process.env);
 }
