@@ -29,6 +29,20 @@ if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tool -Algorithm SHA256).
 * 安装根 release-publisher.config.json 固定 LF 1020 字节，SHA256 为 c57c154c9e8f9a647169f1eb8fc7ca6cfcbb77cad00623a18f22300f8abf4471。运行配置 runtime/release-publisher.config.json 固定 CRLF 1061 字节，SHA256 为 94fb787e97e7c80870dc499ac53aefdd9d4e2aec2c31f632ed23c1ece3e18216。两项均进入 files 和状态指纹。新根只在主树首次检出时禁用自动换行，两份运行树用 Git 的 CRLF 检出。配置禁止从共享根覆盖，状态文件一律按原始字节处理。
 * C:\ 根仅对 Authenticated Users 允许创建子目录这一写入例外。工具目录、文件和其他祖先无此例外。新 .service 的创建目录权限仅本级生效，Creator Owner 的 Modify 只继承到子项。普通用户 Fence 读取受保护迁移记录、锁归属和新屏障，不能改新屏障或宿主日志。GuardedClean 只在准备阶段创建新屏障前及移除新屏障后执行，保留完整 Git 状态检查。更换工具后必须重新核准指纹。
 
+## 普通用户只读核对 Git
+
+在可信目录中独立核对原始脚本摘要后，用非提升的 64 位 PowerShell 7.4 或更高版本调用下列命令。仅 GitCheck 允许从已核准的可信副本独立运行。不得在共享旧根运行。省略 Action 会进入管理员 Preflight。
+
+~~~powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File '.\protected-migration.ps1' -Action GitCheck
+~~~
+
+要求退出码 0、action 为 GitCheck、result 为 PASS，launchers 含两个名称。此动作不执行 Git，不读写迁移记录，不获取迁移互斥量，不访问 SCM、旧安装、新安装或应用，不接收 Approved 和 UserSid。它不代替管理员预检。只读检查失败时保留错误，禁止用提权、修复链接或重装 Git 的方式绕过。
+
+* 唯一双硬链接例外为 C:\Program Files\Git\cmd 下的 git.exe 和 git-lfs.exe。要求两个精确长文件名、同一卷、同一创建时间、链接数恰为 2、长度 46464 字节、文件 ID 0x000000000000000000040000000761f4。其他文件继续使用原单链接检查。
+* 文件版本必须为 2.50.1.windows.1，原始 SHA256 为 C954FCC8E65A38450895CA65D308ECAEE63F044D16494B5385FAA5E036A3FACB，Authenticode 状态为 Valid，签名证书指纹为 3EB14A3AEF84B7153E139397F0A49E2FAC662B0E。输出 key 按卷、文件 ID、创建时间、SHA256 排列。升级、替换或增加硬链接均须停止并独立复核。
+* 工具以不跟随重解析点且拒绝共享写入和删除的句柄固定两个文件，核对祖先、所有者及 ACL。管理员流程在每次 Git 调用前后复核句柄、磁盘文件身份、原始摘要和权限，工作树检查完成后再次验证签名和版本。只启动 git.exe。GitCheck 不验证远端访问、凭据、编译器、服务或运行用户实际令牌。
+
 ## 分阶段执行
 
 两个角色均在各自可信控制台设置下列变量。每次调用使用独立进程，退出码非零立即停止。默认 Preflight 由已有管理员窗口执行，仅检查和打印，不创建目录、锁、回执或更改服务。

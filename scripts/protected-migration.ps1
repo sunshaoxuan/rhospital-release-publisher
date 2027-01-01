@@ -1,7 +1,7 @@
 #requires -Version 7.4
 [CmdletBinding()]
 param(
- [ValidateSet('Preflight','Prepare','Fence','CancelFence','Switch','Verify','Rollback')]
+ [ValidateSet('Preflight','GitCheck','Prepare','Fence','CancelFence','Switch','Verify','Rollback')]
  [string]$Action='Preflight',
  [ValidatePattern('^[a-f0-9]{64}$')][string]$Approved,
  [ValidatePattern('^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$')][string]$UserSid
@@ -16,6 +16,8 @@ $source="$old\.service\releases\5362f22c34a8"
 $origin="$old\.service\releases\1283dd0937fa"
 $chain='5362f22c34a8,a6d00c10be50,70306b8081ae,6838d5558d1c,38073124e264,ea087b650250,89ebc4b37d18,699da0895ae0,61a72de2469d,7654ea74d288,d7caa0bab055,a303537584b1,f3dfc74ff24f,4acc6ebc578e,5ef32885d0e5,c14d57364d5b,575ee02f922e,d202254c9db4,32baa2a0d691,b344963725fc,0615f476d176,7995f370e840,7b592dfb562d,842e34ebbad5,e10f35c23898,bedb7e44565a,3bed315d60dd,441b4b3a3ef6,47c7673bed98,e194b3c1fb1c,771205872ca1,88b4496778ac,e7d3ec2219c2,13666881d589,8a7fce06a96e,577ea9dc3497,05102e46039a,96f41ec9b7ac,864c645bba88,bd0d796dbaeb,21f0999c7b90,e28033497cfb,1283dd0937fa'.Split(',')
 $junctions=@{}
+$launchers=@{}
+$launcherProof=@{}
 $chainSeal=@{}
 $current="$new\.service\releases\896575e3cd72"
 $rescue="$new\.service\releases\5362f22c34a8"
@@ -393,10 +395,51 @@ function InitRoot {
  Set-Acl -LiteralPath $new -AclObject $acl
  Protected $new
 }
+function CheckLauncherPair($pair) {
+ Require ($pair.Count -eq 2 -and $pair[0].path -ceq 'C:\Program Files\Git\cmd\git.exe' -and
+  $pair[1].path -ceq 'C:\Program Files\Git\cmd\git-lfs.exe') 'Git 启动器名称不匹配'
+ foreach($item in $pair){
+  Require ($item.key -cmatch '^[0-9a-f]{16}:000000000000000000040000000761f4:[0-9a-f]{16}:C954FCC8E65A38450895CA65D308ECAEE63F044D16494B5385FAA5E036A3FACB$' -and
+   $item.key -ceq $pair[0].key -and $item.version -ceq '2.50.1.windows.1' -and
+   $item.status -ceq 'Valid' -and $item.signer -ceq '3EB14A3AEF84B7153E139397F0A49E2FAC662B0E') 'Git 启动器版本、签名或文件身份不匹配'
+ }
+}
+function ConfirmGit([switch]$Full) {
+ foreach($dir in @('C:\','C:\Program Files','C:\Program Files\Git','C:\Program Files\Git\cmd')){
+  Plain $dir $true
+  Protected $dir ancestor
+  $null=[MigrationPin]::Confirm($held[$dir],$dir,'')
+ }
+ $paths=@($git,'C:\Program Files\Git\cmd\git-lfs.exe')
+ foreach($path in $paths){
+  if(!$launchers.ContainsKey($path)){ $launchers[$path]=[MigrationPin]::OpenLauncher($path) }
+ }
+ # Two distinct long names, each opened without following links, sharing the same
+ # NTFS identity with exactly two names. A short-name alias cannot stand in for either.
+ $names=[IO.Directory]::GetFiles('C:\Program Files\Git\cmd')
+ $pair=foreach($path in $paths){
+  Require ($names -ccontains $path) 'Git 启动器名称漂移'
+  $key=[MigrationPin]::ConfirmLauncher($launchers[$path],$path)
+  Protected $path ancestor
+  if($Full){
+   $sig=Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $path
+   $record=@{path=$path;key=$key;status=[string]$sig.Status;signer=$sig.SignerCertificate.Thumbprint
+    version=[Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion}
+   Require ([MigrationPin]::ConfirmLauncher($launchers[$path],$path) -ceq $key) 'Git 签名读取期间文件漂移'
+   $launcherProof[$path]=$record
+  }
+  Require ($launcherProof[$path].key -ceq $key) 'Git 启动器已替换'
+  $launcherProof[$path]
+ }
+ CheckLauncherPair $pair
+}
 function GitAt($dir,[string[]]$arguments) {
  Require ($dir -cin $new,$current,$rescue) '禁止在共享根调用 Git'
+ ConfirmGit
  $out=& $git -c core.hooksPath=NUL -c core.fsmonitor=false -C $dir @arguments
- Require ($LASTEXITCODE -eq 0) '可信 Git 失败'
+ $gitExit=$LASTEXITCODE
+ ConfirmGit
+ Require ($gitExit -eq 0) '可信 Git 失败'
  $out
 }
 function AssertCleanTree($dir,$commit) {
@@ -497,6 +540,7 @@ function GuardedClean {
  AssertCleanTree $new $target
  AssertCleanTree $current $target
  AssertCleanTree $rescue $previous
+ ConfirmGit -Full
 }
 function WriteRecord($file,$value) {
  $f=[IO.File]::Open($file,'CreateNew','Write','None')
@@ -577,9 +621,16 @@ function Transition($j,$s) {
  'STARTED_LOCKED'
 }
 function Main {
- Require ($IsWindows -and [Environment]::Is64BitProcess -and $PSCommandPath -ceq 'C:\Program Files\RHospitalMigration\protected-migration.ps1') '须使用可信固定目录及 Windows x64 PowerShell'
+ Require ($IsWindows -and [Environment]::Is64BitProcess) '须使用 Windows x64 PowerShell'
  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
  $elevated=[Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+ if($Action -eq 'GitCheck'){
+  Require (!$elevated -and !$Approved -and !$UserSid) 'GitCheck 仅允许非提升、无迁移参数调用'
+  ConfirmGit -Full
+  ConfirmGit
+  return @{action=$Action;result='PASS';launchers=@($launcherProof.Values)}
+ }
+ Require ($PSCommandPath -ceq 'C:\Program Files\RHospitalMigration\protected-migration.ps1') '须使用可信固定目录'
  $operator=$Action -in 'Fence','CancelFence'
  Require ($operator -ne $elevated) '请核对执行身份，工具不自行提权'
  if($operator){ Require ($identity.User.Value -ceq $UserSid) '须由指定非提升用户执行' }
@@ -605,8 +656,7 @@ function Main {
   Require ($Approved -ceq $hash) '未核准旧快照'
  }
  if(!$operator){
-  Plain $git
-  foreach($path in @('C:\Program Files\Git','C:\Program Files\Git\cmd',$git)){ Protected $path ancestor }
+  ConfirmGit -Full
   $env:GIT_CONFIG_NOSYSTEM='1'
   $env:GIT_CONFIG_GLOBAL='NUL'
   $env:GIT_TERMINAL_PROMPT='0'
@@ -664,6 +714,49 @@ public static class MigrationPin {
  [DllImport("kernel32.dll", SetLastError=true)]
  static extern bool DeviceIoControl(SafeFileHandle h,uint code,IntPtr input,uint inputSize,
      [Out] byte[] output,uint capacity,out uint count,IntPtr overlapped);
+ [StructLayout(LayoutKind.Sequential)]
+ struct FileIdInfo { public ulong volume,low,high; }
+ [DllImport("kernel32.dll", SetLastError=true)]
+ static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,out FileIdInfo id,uint size);
+ public static SafeFileHandle OpenLauncher(string path) {
+  if(path!=@"C:\Program Files\Git\cmd\git.exe" && path!=@"C:\Program Files\Git\cmd\git-lfs.exe")
+   throw new InvalidOperationException("Unexpected launcher path");
+  // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, OPEN_REPARSE_POINT.
+  var h=CreateFileW(path,0x80000000,1,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+  if(!h.IsInvalid) return h;
+  int error=Marshal.GetLastWin32Error();
+  h.Dispose();
+  throw new System.ComponentModel.Win32Exception(error,"Cannot pin "+path);
+ }
+ public static void CheckLauncherFields(uint attrs,uint links,ulong length,ulong high,ulong low,ulong index) {
+  if((attrs & 0x410)!=0 || links!=2 || length!=46464 || high!=0 ||
+     low!=0x00040000000761f4UL || low!=index)
+   throw new InvalidOperationException("Unexpected Git launcher ID, type, link count or size");
+ }
+ static string LauncherIdentity(SafeFileHandle h) {
+  Info i;
+  FileIdInfo id;
+  if(!GetFileInformationByHandle(h,out i) || !GetFileInformationByHandleEx(h,18,out id,24))
+   throw new InvalidOperationException("Cannot inspect Git launcher");
+  CheckLauncherFields(i.attrs,i.links,((ulong)i.hi<<32)|i.lo,id.high,id.low,((ulong)i.idHi<<32)|i.idLo);
+  return id.volume.ToString("x16")+":"+id.high.ToString("x16")+id.low.ToString("x16")+
+    ":"+i.ct2.ToString("x8")+i.ct1.ToString("x8");
+ }
+ public static string ConfirmLauncher(SafeFileHandle held,string path) {
+  var key=LauncherIdentity(held);
+  using(var fresh=OpenLauncher(path)){
+   if(LauncherIdentity(fresh)!=key) throw new InvalidOperationException("Git name replaced");
+   var data=new byte[46464];
+   for(int n=0;n<data.Length;){
+    int read=System.IO.RandomAccess.Read(held,data.AsSpan(n),n);
+    if(read<=0) throw new InvalidOperationException("Git read incomplete");
+    n+=read;
+   }
+   if(LauncherIdentity(held)!=key || LauncherIdentity(fresh)!=key)
+    throw new InvalidOperationException("Git identity drift");
+   return key+":"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+  }
+ }
  public static SafeFileHandle OpenHop(string path) {
   // OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT, no write/delete sharing.
   var h=CreateFileW(path,0x80,1,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
@@ -719,16 +812,20 @@ public static class MigrationPin {
  }
 }
 '@
-$mutex=[Threading.Mutex]::new($false,'Global\RHospitalPublisherProtectedMigrationV1')
+$mutex=$null
 $owns=$false
 try {
- $owns=$mutex.WaitOne(0)
- Require $owns '另一个迁移阶段正在运行'
+ if($Action -ne 'GitCheck'){
+  $mutex=[Threading.Mutex]::new($false,'Global\RHospitalPublisherProtectedMigrationV1')
+  $owns=$mutex.WaitOne(0)
+  Require $owns '另一个迁移阶段正在运行'
+ }
  $result=Main
  $result | ConvertTo-Json -Depth 6
 } finally {
  if($owns){ $mutex.ReleaseMutex() }
- $mutex.Dispose()
+ if($mutex){ $mutex.Dispose() }
+ foreach($h in $launchers.Values){ $h.Dispose() }
  foreach($h in $junctions.Values){ $h.Dispose() }
  foreach($h in $held.Values){ if($h){ $h.Dispose() } }
 }

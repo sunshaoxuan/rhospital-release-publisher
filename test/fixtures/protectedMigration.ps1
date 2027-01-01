@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 # Load only declarations and the handle type. Never execute Main or the entrypoint.
 $code=[IO.File]::ReadAllText($Tool)
-$declarations=$code.Substring(0,$code.IndexOf('$mutex=[Threading.Mutex]'))
+$declarations=$code.Substring(0,$code.IndexOf('$mutex=$null'))
 . ([scriptblock]::Create($declarations))
 Require ([IO.Path]::GetFullPath($Sandbox) -ceq (Get-Location).Path -and
  [IO.Path]::GetFileName($Sandbox).StartsWith('publisher-protected-')) 'fixture boundary'
@@ -16,6 +16,34 @@ function Deny([scriptblock]$block,[string]$message) {
   return
  }
  throw "Expected rejection $message"
+}
+# The fixture never opens the installed Git executables or invokes GitCheck.
+$fileId=[uint64]0x00040000000761f4
+[MigrationPin]::CheckLauncherFields(32,2,46464,0,$fileId,$fileId)
+foreach($count in @(0,1,3)){ Deny { [MigrationPin]::CheckLauncherFields(32,$count,46464,0,$fileId,$fileId) } 'launcher' }
+foreach($attr in @(16,1024)){ Deny { [MigrationPin]::CheckLauncherFields($attr,2,46464,0,$fileId,$fileId) } 'launcher' }
+Deny { [MigrationPin]::CheckLauncherFields(32,2,46465,0,$fileId,$fileId) } 'launcher'
+Deny { [MigrationPin]::CheckLauncherFields(32,2,46464,1,$fileId,$fileId) } 'launcher'
+Deny { [MigrationPin]::CheckLauncherFields(32,2,46464,0,123,123) } 'launcher'
+Deny { [MigrationPin]::CheckLauncherFields(32,2,46464,0,$fileId,123) } 'launcher'
+Deny { [MigrationPin]::OpenLauncher('C:\other\git.exe') } 'launcher path'
+$first=@{path='C:\Program Files\Git\cmd\git.exe';version='2.50.1.windows.1';status='Valid'
+ signer='3EB14A3AEF84B7153E139397F0A49E2FAC662B0E'
+ key='0000000000000001:000000000000000000040000000761f4:0000000000000002:C954FCC8E65A38450895CA65D308ECAEE63F044D16494B5385FAA5E036A3FACB'}
+$second=$first.Clone()
+$second.path='C:\Program Files\Git\cmd\git-lfs.exe'
+CheckLauncherPair @($first,$second)
+Deny { CheckLauncherPair @($first,$second,$first) } '启动器'
+Deny { CheckLauncherPair @($first,$first) } '启动器'
+foreach($field in 'version','status','signer','path','key'){
+ $bad=$second.Clone()
+ $bad[$field]+='X'
+ Deny { CheckLauncherPair @($first,$bad) } '启动器'
+}
+foreach($offset in 0,17,50,67){
+ $bad=$second.Clone()
+ $bad.key=$bad.key.Remove($offset,1).Insert($offset,'b')
+ Deny { CheckLauncherPair @($first,$bad) } '启动器'
 }
 function Put($p,$v){[IO.File]::WriteAllText($p,$v)}
 function Folder($p){$null=[IO.Directory]::CreateDirectory($p)}
@@ -48,6 +76,22 @@ CheckRules log log $admins[1] @($rule)
 Deny { CheckRules service lockParent $admins[1] @($rule) } '权限过宽'
 $rule.FileSystemRights=0x10000
 Deny { CheckRules service log $admins[1] @($rule) } '权限过宽'
+# Exercise the actual Protected call shape without querying or setting machine ACLs.
+& {
+ function Get-Acl($LiteralPath){
+  $result=[pscustomobject]@{rules=$fakeRules}
+  $result | Add-Member ScriptMethod GetOwner { param($type) [pscustomobject]@{Value='S-1-5-32-544'} }
+  $result | Add-Member ScriptMethod GetAccessRules { param($explicit,$inherited,$type) $this.rules }
+  return $result
+ }
+ $fakeRules=@($read)
+ Protected $first.path ancestor
+ Protected $second.path ancestor
+ Protected 'root'
+ $fakeRules=@($auth)
+ Deny { Protected $first.path ancestor } '祖先'
+ Deny { Protected $second.path ancestor } '祖先'
+}
 $user='LAB\Operator'
 $line=Command $current $user
 Require ((ParseCommand $line).root -ceq $current) 'quoted path'
@@ -303,4 +347,4 @@ $Action='Rollback'
 Deny { Transition $j (ServiceInfo) } '开放写入'
 Require ((StageFor Rollback $false $source $false $true $false) -ceq $rescue) 'stopped recovery'
 Require ($script:neg -ge 20) 'negative coverage'
-"migration_fixture=PASS negatives=$script:neg links=4 junctions=84 native=$IsWindows switch=1 rollback=1 sealed=1"
+"migration_fixture=PASS negatives=$script:neg links=4 junctions=84 gitPair=2 native=$IsWindows switch=1 rollback=1 sealed=1"

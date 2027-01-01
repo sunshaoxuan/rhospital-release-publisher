@@ -20,3 +20,7 @@
 2027-01-01 05:44 UTC，a8b11bd0 的旧证据单跳假设失效，Plain 在 a6d00c10be50 拒绝第二跳。PM 核实两条固定 43 节点链共 84 个空 Print Name 的目录挂载点。本批仅改 scripts/protected-migration.ps1、test/fixtures/protectedMigration.ps1、test/protectedMigration.test.js、中文迁移手册和本记录。保持 Plain、四个文件链接与新根单跳、原生锁、封存回退不变。预计实现 6 分钟、验证 2 分钟。先核对清单、语法、选择与数据流，仅 git commit 运行受影响的 documents 与 publisher-migration，累计推送复用有效回执。原始缓冲、祖先、持有身份、顺序或终点异常即停。仅隔离夹具，禁止现场、提权、PR、合并。远端同分支核对后停止。
 
 05:47 UTC，双检一确认 documents 30 秒和 publisher-migration 180 秒。双检二核对仅夹具可写临时 Junction，生产函数只读重解析记录，身份摘要只进入旧根核准，文件清单只从固定终点取得。Linux 合成字节及身份，Windows 非提升实测须本机执行。
+
+2027-01-01 06:21 UTC，5995cf78 已过管理员 Preflight，Prepare 第 608 行 Plain 拒绝本机 Git 双硬链接。仅为固定的 git.exe 和 git-lfs.exe 增加专用身份校验及非提升只读 GitCheck。限制 scripts/protected-migration.ps1、专属离线夹具及其 Node 入口、手册和本记录。核对 Prepare 的 ACL、可信 Git 检出和编译调用，不放宽 Plain、审批、锁或切换。预计实现 6 分钟、验证 2 分钟。先做语法、影响和离线调用链双检，git commit 仅触发迁移与文档，累计推送复用有效回执。身份或范围异常即停，不碰现场、不提权、不迁移、不改 Git 安装或系统权限，不提交 PR 或上线。核对同分支后停止。
+
+06:24 UTC，双检一确认 documents 30 秒、publisher-migration 180 秒。双检二核对 GitCheck 只读专用分支和 GitAt 前后固定身份，无现场调用。隔离本地裸仓经同参数克隆、配置、主树和双分离树检出、配置字节与洁净状态通过。仅替换 Git 路径及 Windows 路径比较，未触碰实际安装。两提交编译脚本语法通过，宿主源码一致，使用 PowerShell 随附 .NET 引用离线编译成功，未运行。实际 Windows Framework64、ACL、Git 签名与网络凭据未验。提交基线 5995cf78，累计推送文档基线 896575e3，gate source 仅补累计文档差异，复用其余有效回执。
