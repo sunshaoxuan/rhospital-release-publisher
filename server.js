@@ -567,6 +567,8 @@ function prepareReleaseRequest(body, enforceChangedTarget) {
   if (enforceChangedTarget && body.releaseTarget !== 'forum' && body.dryRun === false
       && !/^[0-9a-f]{40}$/.test(body.gitCommit)) throw Error('正式执行请在提交列表选择预览中的完整 master 提交');
   const analysis = analyzeReleaseChanges(projectRoot, body, requestEnvironment(body));
+  if(enforceChangedTarget && analysis.gameSource && body.gameSourceDigest!==analysis.gameSourceDigest)
+    throw Error('请提交游戏分支计划中的 gameSourceDigest');
   if (enforceChangedTarget && body.releaseTarget === 'forum' && body.releaseChangedOnly !== false) {
     assertReleaseTargetChanged(analysis, body.releaseTarget || 'game', body.forumImageMode || 'build');
   }
@@ -607,6 +609,7 @@ function createExecutionJob(body) {
     status: 'RUNNING',
     plan: null,
     releaseTarget:body.releaseTarget || 'game',
+    ...(body.changeAnalysis?.gameSource?{gameSource:body.changeAnalysis.gameSource,gameSourceDigest:body.gameSourceDigest}:{}),
     ...(reservation?{adminFirstInstall:true}:{}),
     logs: ['任务已创建，等待执行输出'],
     completedStepKeys: []
@@ -661,7 +664,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
       return;
     }
     const result = await executePlan(executionRoot, body, checkout || body.adminFirstInstall ? requestEnvironment(body) : process.env, {
-      jobId:job.id,publisherRoot:publisherRepositoryRoot,
+      jobId:job.id,publisherRoot:publisherRepositoryRoot,sourceProjectRoot:sourceRoot,
       checkOwner(){
         if(checkout)requireExecution(body);
         const owner=JSON.parse(fs.readFileSync(path.join(publisherOperationLock,'owner.json'),'utf8'));

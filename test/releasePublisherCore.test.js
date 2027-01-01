@@ -1725,7 +1725,7 @@ test('reuses an existing production forum image without rebuilding or uploading 
   assert.ok(plan.guardrails.some(rule => rule.includes('不执行源码更新')));
 });
 
-test('rejects non-master game releases for latest and pinned requests', () => {
+test('rejects non-master game releases without an explicit boundary', () => {
   const root=tempProject(sampleXml);
   for(const gitCommit of ['latest','a'.repeat(40)])
     assert.throws(()=>createPlanCore(root,{gitBranch:'origin/release/20260707',gitCommit,dryRun:true}),/仅接受 origin/);
@@ -4295,4 +4295,89 @@ test('generated image validator reads real flat and nested JAR bytes with isolat
   })) run(name,nested,error);
   fs.writeFileSync(path.join(root,'app/migrations/002.sql'),'select 2;');
   run('nested',nested,/manifest does not exactly cover/);
+});
+
+test('game wave request resolves exactly one named origin head and full commit offline',()=>{
+  const {pinnedGameSource}=require('../src/releasePluginCandidate');
+  const gitBranch='origin/codex/game-wave1-20270101',gitCommit='cac604c5b69973da4dc888a700ce3e81bb3eadb3';
+  const ref='refs/heads/codex/game-wave1-20270101',line=gitCommit+'\t'+ref;
+  const resolve=(branch,commit,response=line,url='/fixture/origin')=>pinnedGameSource('',branch,commit,'before-production',(...args)=>{
+    if(args[0]==='remote')return url;
+    if(args[0]==='ls-remote'){
+      assert.deepEqual(args,['ls-remote','--exit-code','--refs','origin',ref]);
+      return response;
+    }
+    return args.at(-1).endsWith('^{tree}')?'b'.repeat(40):gitCommit;
+  });
+  assert.equal(resolve(gitBranch,gitCommit).gitCommit,gitCommit);
+  for(const branch of [undefined,'','codex/game','origin/HEAD','origin/refs/heads/a','origin/a..b','origin/a//b','origin/a.lock'])
+    assert.throws(()=>resolve(branch,gitCommit),/仅接受/);
+  for(const commit of [undefined,'latest',gitCommit.slice(0,8),gitCommit+'0'])
+    assert.throws(()=>resolve(gitBranch,commit),/仅接受/);
+  for(const response of ['',line+'\n'+line,line+'x',line.replace(gitCommit,'a'.repeat(40))])
+    assert.throws(()=>resolve(gitBranch,gitCommit,response),/远端分支头/);
+  assert.throws(()=>resolve(gitBranch,gitCommit,line,'one\ntwo'),/远端分支头/);
+});
+
+test('pinned game binds managed checkout, prefix, formal writes and history without falling back to master',async()=>{
+  const {createReleaseWorktree,removeReleaseWorktree}=require('../src/releaseWorktree');
+  const root=tempProject(sampleXml),env={RELEASE_PUBLISHER_SEMANTIC_DIAGNOSIS:'false'};
+  const request=fixtureRequest(root,{releaseTarget:'game',dryRun:false,appTag:'2027010101',includeStackDeploy:false,
+    gitBranch:'origin/codex/game-wave1-20270101',boundary:'before-production'},env);
+  const {gitCommit,gitBranch}=request,baseline=repositories.get(root).baseline;
+  const ref='refs/heads/'+gitBranch.slice(7);
+  runGit(root,['update-ref',ref,gitCommit]);
+  runGit(root,['checkout','--detach',gitCommit]);
+  runGit(root,['update-ref','refs/heads/master',baseline]);
+  const preview=createPlanCore(root,request,env);
+  const prefix={...request,gameSourceDigest:preview.gameSourceDigest};
+  assert.equal(preview.gitBranch,gitBranch);
+  assert.equal(preview.gitCommit,gitCommit);
+  assert.throws(()=>createPlanCore(root,{...prefix,gitBranch:undefined},env),/仅接受/);
+  assert.throws(()=>createPlanCore(root,{...prefix,gitBranch:'master'},env),/禁止回退/);
+  assert.throws(()=>createPlanCore(root,{...prefix,boundary:'production'},env),/漂移/);
+  await assert.rejects(executePlanCore(root,request,env),/摘要/);
+  await assert.rejects(executePlanCore(root,prefix,env),/受管隔离/);
+  const publisherRoot=fs.realpathSync(temporaryDirectory('release-publisher-game-')),jobId='1-ab';
+  const wt=await createReleaseWorktree(root,publisherRoot,jobId,gitCommit);
+  try{
+    const formal={...request,boundary:'production'};
+    formal.gameSourceDigest=createPlanCore(root,formal,env).gameSourceDigest;
+    let writes=0;
+    async function simulate(body,fault){
+      const plan=createPlanCore(wt,body,env);
+      const source=plan.steps.find(s=>s.key==='validate-game-source-impact').command;
+      assert.ok(source.includes(gitBranch)&&source.includes(gitCommit)&&source.includes(body.gameSourceDigest));
+      return executePlanCore(wt,body,env,{publisherRoot,sourceProjectRoot:root,jobId,checkOwner(){},
+        runCommand:async(cwd,command,environment,chunk)=>{
+          if(command.includes('git log -1'))chunk(gitCommit+'\n');
+          const step=plan.steps.find(s=>s.command===command);
+          if(step?.productionAction)writes++;
+          if(step?.key==='validate-game-image' && fault==='remote')runGit(root,['update-ref',ref,baseline]);
+          const marker=plan.config.execution.results.markers[step?.key];
+          if(marker)chunk(marker+'\n');
+          if(command!==source)return '';
+          return JSON.stringify({...JSON.parse(mockedPluginPrefix(cwd,command)),gameSource:plan.gameSource,
+            gameSourceDigest:fault==='receipt'?'wrong':plan.gameSourceDigest,candidateCommit:gitCommit,
+            candidateTree:plan.gameSource.candidateTree,baseline,boundary:'before-production',stoppedBeforeProduction:true});
+        }});
+    }
+    const stopped=await simulate(prefix);
+    assert.equal(stopped.status,'BEFORE_PRODUCTION_PASS',stopped.logs.slice(-4).join('\n'));
+    assert.equal(stopped.productionActions,0);
+    assert.equal(stopped.stoppedBefore,preview.steps.find(s=>s.productionAction).key);
+    assert.equal((await simulate(formal,'receipt')).status,'ERROR');
+    const drift=await simulate(formal,'remote');
+    assert.equal(drift.status,'ERROR');
+    assert.match(drift.logs.join('\n'),/漂移/);
+    assert.equal(writes,0);
+    runGit(root,['update-ref',ref,gitCommit]);
+    const result=await simulate(formal);
+    assert.equal(result.status,'EXECUTED',result.logs.slice(-4).join('\n'));
+    assert.ok(writes>0);
+    const entry=readReleaseHistory(root,1,env)[0];
+    assert.equal(entry.gameSourceDigest,formal.gameSourceDigest);
+    assert.equal(entry.gameSource.gitBranch,gitBranch);
+    assert.equal(entry.releaseCommit,gitCommit);
+  }finally{await removeReleaseWorktree(root,publisherRoot,jobId);}
 });

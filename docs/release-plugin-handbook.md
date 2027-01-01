@@ -118,6 +118,14 @@ CLI 还支持 `--commit`、`--remote`、`--workspace`、`--receipts`、`--depend
 
 替换占位值且计划审阅完成后，才将同一请求交给 `POST /api/execute` 并记录唯一 job。`dryRun=false` 使前缀真实执行，必须保留 `boundary=before-production`。当前游戏首个生产动作通常为 `publish-image`，每次以实际计划核对，不写死目标或绕过步骤。
 
+### 游戏指定分支
+
+以下仅为离线样例。保留上面模板的 `boundary=before-production`，将 `gitBranch` 换为 `origin/codex/game-wave1-20270101`，将 `gitCommit` 换为 `cac604c5b69973da4dc888a700ce3e81bb3eadb3`。使用完整计划接口，核对返回的 `gameSource`、执行清单及生产基线。候选必须已在本地且仍是指定远端分支头。缺失、漂移或只提供 latest 时停止，不会改用 master。
+
+仅在独立获准执行时，原请求还须带回计划的 `gameSourceDigest`。生产前成功须见 `BEFORE_PRODUCTION_PASS`、`productionActions=0` 和实际 `stoppedBefore`。失败或缺少证据即停止，不删除边界重试。将来正式发布须另获授权，再以 `boundary=production` 重新计划、核对和提交，禁止沿用生产前摘要。默认 master 流程照旧。
+
+需运行支持上述契约的发布器。旧版拒绝非主分支时，没有受支持的独立完整生产前入口。插件 CLI 只验 Source，隔离验收脚本只验夹具，均不能代替受管执行。本批不启动现场验证。
+
 请求准入后，任务编号可在隔离工作树准备期间返回。此时 `RUNNING` 且 `plan=null` 表示计划尚未开始。准备期间取消会等待 Git 结束并清理已创建的工作树，不启动计划。清理完成前仍占用任务锁。
 
 跟踪原 job，超时报告实际卡点，不并行重启同输入。最终核对 `BEFORE_PRODUCTION_PASS`、`productionActions=0`、实际 `stoppedBefore`、检查 `selected/executed/reused/pending`、取消/失败及隔离树清理。必需单元 pending 不能判为通过。
