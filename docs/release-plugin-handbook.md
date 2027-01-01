@@ -167,7 +167,7 @@ Meelok 迁离游戏主服后，正式游戏计划只核验游戏所需的资源�
 
 ## 八、本机发布器服务启用
 
-源码与相关原生门禁完成并交付后，核对服务空闲，使用现有scripts/update-publisher.ps1和已验收的精确CandidateCommit更新。本机管理员执行和日志管道使用PowerShell7；Windows PowerShell5.1在重定向原生stderr时可能将Git普通进度视作终止错误。此类错误先核对服务是否停止、锁是否释放及候选工作树是否实际生成，不盲目重放更新；仅在确认本次未启用目录干净且未被服务引用时清理它。
+已迁移至受保护根的 896575e3 仅使用[受审升级手册](protected-upgrade.md)。其他原有布局在源码与相关原生门禁完成并交付后，核对服务空闲，使用现有scripts/update-publisher.ps1和已验收的精确CandidateCommit更新。本机管理员执行和日志管道使用PowerShell7；Windows PowerShell5.1在重定向原生stderr时可能将Git普通进度视作终止错误。此类错误先核对服务是否停止、锁是否释放及候选工作树是否实际生成，不盲目重放更新；仅在确认本次未启用目录干净且未被服务引用时清理它。
 
 更新后核对ACQUIRE/BARRIER/UNBARRIER/RELEASE完整、historyPreserved=true、实际运行提交、UP_TO_DATE和空闲。文档回执提交晚于运行候选，二者分别记录；不为启用相同代码重跑测试。发布器服务更新不能触发游戏重新部署、回滚或改写历史失败。
 

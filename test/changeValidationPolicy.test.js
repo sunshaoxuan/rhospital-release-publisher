@@ -30,7 +30,7 @@ test('gateway route implementation and tests share one plan check',()=>{
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);
- assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source']);
+ assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source','publisher-upgrade']);
  assert.deepEqual(keys(['scripts/game-service-recovery.py']),['publisher-recovery']);
 });
 
@@ -157,4 +157,14 @@ test('protected maintenance belongs to admin and runtime is tracked by all share
  assert.deepEqual(shared.map(c=>c.key),keys(['src/adminSourceV2.js']));
  for(const c of shared)assert(c.inputs.includes('src/protectedRuntime.js'));
  assert.throws(()=>keys([...tools,'scripts/unregistered.ps1']));
+});
+
+test('offline protected upgrade has one bounded leaf and no application execution',()=>{
+ const files=['scripts/protected-upgrade.ps1','test/protectedUpgrade.test.js'];
+ const plan=planChanges('publisher',[...files,...files]);
+ assert.deepEqual(plan.checks.map(c=>c.key),['publisher-upgrade']);
+ assert.deepEqual(plan.checks[0].tests,[files[1]]);
+ for(const p of [...files,'scripts/protected-runtime.ps1','server.js'])assert(plan.checks[0].inputs.includes(p));
+ assert.equal(plan.productionActions,false);
+ assert.throws(()=>keys([...files,'scripts/other-upgrade.ps1']));
 });
