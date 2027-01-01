@@ -2,7 +2,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {signingPrelude}=require('./gameSigningBinding');
 function retryHistoryEvidence(env=process.env) {
-  const file=env.RELEASE_PUBLISHER_HISTORY_FILE || path.resolve(__dirname,'../.release-history.json');
+  const file=require('./protectedRuntime').history(path.resolve(__dirname,'..'),env);
   if(!fs.existsSync(file)) return null;
   const records=JSON.parse(fs.readFileSync(file,'utf8'));
   const record=records.find(r=>r.releaseTarget==='game' && r.status==='RECOVERY_REQUIRED');

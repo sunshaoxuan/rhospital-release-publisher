@@ -113,7 +113,7 @@ test('admin owns its fixtures once and does not consume game evidence',()=>{
  const files=['test/adminRelease.test.js','docs/design/admin.example.json','test/fixtures/admin/driver.cjs'];
  const checks=planChanges('publisher',[...files,...files]).checks;
  assert.deepEqual(checks.map(c=>c.key),['publisher-admin']);
- assert.deepEqual(checks[0].tests,[files[0],'test/adminSourceV2.test.js']);
+ assert.deepEqual(checks[0].tests,[files[0],'test/adminSourceV2.test.js','test/protectedRuntime.test.js','test/releaseHistoryMigration.test.js']);
  for(const file of ['test/adminSourceV2.test.js','test/fixtures/admin/observer.cjs','docs/design/admin-handover.example.json','test/fixtures/admin/site.cjs','docs/design/admin-source-v2.example.json']){
   assert.deepEqual(keys([file,file]),['publisher-admin']);
   assert(checks[0].inputs.includes(file));
@@ -146,4 +146,15 @@ test('image archive verifier follows policy consumers and fixtures only select p
   assert.equal(check.inputs.filter(f=>f===verifier).length,1);
   for(const file of [example,fixture])assert.equal(check.inputs.includes(file),check.key==='publisher-plan');
  }
+});
+
+test('protected maintenance belongs to admin and runtime is tracked by all shared consumers',()=>{
+ const tools=['scripts/protected-runtime.ps1','test/protectedRuntime.test.js'];
+ const [check]=planChanges('publisher',tools.concat(tools)).checks;
+ assert.deepEqual(keys(tools),['publisher-admin']);
+ for(const file of tools)assert(check.inputs.includes(file));
+ const shared=planChanges('publisher',['src/protectedRuntime.js']).checks;
+ assert.deepEqual(shared.map(c=>c.key),keys(['src/adminSourceV2.js']));
+ for(const c of shared)assert(c.inputs.includes('src/protectedRuntime.js'));
+ assert.throws(()=>keys([...tools,'scripts/unregistered.ps1']));
 });

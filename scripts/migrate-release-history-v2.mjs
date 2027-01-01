@@ -21,6 +21,8 @@ if (!fs.existsSync(historyPath)) {
   throw new Error(`release history not found: ${historyPath}`);
 }
 
+if (process.platform==='win32' && [repositoryRoot,historyPath,receiptPath,fs.realpathSync(historyPath)].some(p=>
+  /^C:\\Program Files\\RHospitalPublisher(?:\\|$)/i.test(p))) throw Error('受保护安装禁止重写历史');
 const historyText = fs.readFileSync(historyPath, 'utf8');
 const history = JSON.parse(historyText);
 if (!Array.isArray(history)) {

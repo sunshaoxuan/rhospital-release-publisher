@@ -47,7 +47,12 @@ function windowsAcl(paths){
       $acl=Get-Acl -LiteralPath $p
       if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted){exit 1}
       foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
-        if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted){exit 2}
+        if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted){
+          if($p -ceq 'C:\\Program Files\\RHospitalPublisher\\.service' -and $rule.IdentityReference.Value -eq 'S-1-3-0' -and
+            [int]$rule.PropagationFlags -eq 2 -and [int]$rule.InheritanceFlags -eq 3 -and
+            [int]$rule.FileSystemRights -in 0x301bf,0x1301bf){continue}
+          exit 2
+        }
       }
       $count++
     }
@@ -254,10 +259,10 @@ function preserved(history){
 function prepend(raw,entry){
   const i=raw.indexOf('[');
   check(i>=0 && Array.isArray(JSON.parse(raw)));
-  return raw.slice(0,i+1)+JSON.stringify(entry)+','+raw.slice(i+1);
+  return raw.slice(0,i+1)+JSON.stringify(entry)+(JSON.parse(raw).length?',':'')+raw.slice(i+1);
 }
 function verifyFiles(file,history,trust,consumed){
-  const old=file+'.admin-first-install',archive=archivePath(file);
+  const old=require('./protectedRuntime').marker(file),archive=archivePath(file);
   const marker=fs.lstatSync(old,{throwIfNoEntry:false});
   const saved=fs.lstatSync(archive,{throwIfNoEntry:false});
   if(!trust){

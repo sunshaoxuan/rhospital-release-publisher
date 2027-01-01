@@ -58,6 +58,9 @@ function Assert-AdminV2File([string]$File) {
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Untrusted admin directory owner' }
     foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
       if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {
+        if ($item.DirectoryName -ceq 'C:\Program Files\RHospitalPublisher\.service' -and
+            $rule.IdentityReference.Value -eq 'S-1-3-0' -and [int]$rule.PropagationFlags -eq 2 -and
+            [int]$rule.InheritanceFlags -eq 3 -and [int]$rule.FileSystemRights -in 0x301bf,0x1301bf) { continue }
         throw 'Untrusted access to admin directory'
       }
     }
@@ -80,6 +83,41 @@ function Set-AdminPreviewBinding {
   $hasPreview = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-preview-8787.json').Length
   $install = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-first-install-8787.json').Length -gt 0
   $v2 = [IO.Directory]::GetFileSystemEntries($service.FullName,'admin-v2-8787.json').Length -gt 0
+  if ($service.Parent.FullName -eq 'C:\Program Files\RHospitalPublisher') {
+    foreach ($scope in 'Process','User','Machine') {
+      foreach ($key in [Environment]::GetEnvironmentVariables($scope).Keys) {
+        if ($key -match '^RELEASE_PUBLISHER_(ADMIN_|HISTORY_FILE$|JOBS_FILE$)') { throw "Conflicting $scope setting: $key" }
+      }
+    }
+    if ($hasPreview -or $install) { throw 'Legacy binding in protected installation' }
+    if ($v2) {
+      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      foreach ($dir in @($service.Parent.FullName,$service.FullName,$runtime.Parent.FullName,$repo,
+          (Join-Path $service.FullName 'history'),(Join-Path $service.FullName 'worktrees'),
+          (Join-Path $service.FullName 'admin-v2-8787.json'),(Join-Path $service.FullName 'admin-execute-8787.json'))) {
+        if ($dir.EndsWith('admin-execute-8787.json') -and !(Test-Path -LiteralPath $dir)) { continue }
+        $acl = Get-Acl -LiteralPath $dir
+        if ((Get-Item -Force -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18','S-1-5-32-544') { throw 'Invalid protected owner or path' }
+        $allow = if ($dir -eq (Join-Path $service.FullName 'history')) {2} elseif ($dir -in $service.FullName,(Join-Path $service.FullName 'worktrees')) {4} else {0}
+        $effective=0
+        foreach ($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+          $id=$r.IdentityReference.Value
+          if ($r.AccessControlType -ne 'Allow') { throw 'Unexpected deny rule' }
+          if ($id -in 'S-1-5-18','S-1-5-32-544') { continue }
+          if ($id -eq 'S-1-3-0' -and ($dir -eq $service.FullName -or ($r.IsInherited -and !$allow)) -and [int]$r.PropagationFlags -eq 2 -and
+              [int]$r.InheritanceFlags -eq 3 -and [int]$r.FileSystemRights -in 0x301bf,0x1301bf) { continue }
+          if ($id -ne $sid) { throw 'Unexpected protected principal' }
+          if ([int]$r.PropagationFlags -eq 2 -and $dir -ne $service.FullName -and $allow -and
+              [int]$r.FileSystemRights -in 0x301bf,0x1301bf -and [int]$r.InheritanceFlags -eq ($allow-1)) { continue }
+          $mask=[int]$r.FileSystemRights
+          if (($mask -band 0xd0156 -band (-bnot $allow)) -or (($mask -band $allow) -and $r.InheritanceFlags)) { throw 'Excess protected access' }
+          if (!($r.PropagationFlags -band 2)) { $effective=$effective -bor $mask }
+        }
+        if (($effective -band ($allow -bor 0x20089)) -ne ($allow -bor 0x20089)) { throw 'Missing protected access' }
+      }
+    }
+  }
   if (!$hasPreview -and !$install -and !$v2) { return }
   if ($v2) {
     if ($hasPreview -or $install -or (Test-Path Env:RELEASE_PUBLISHER_HISTORY_FILE)) { throw 'Conflicting admin bindings' }

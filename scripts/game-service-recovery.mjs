@@ -1,3 +1,4 @@
+import runtime from '../src/protectedRuntime.js';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -26,7 +27,7 @@ export function main(argv) {
   if (!options['--history-id'] || !/^[A-Za-z0-9_.@-]+$/.test(options['--host'] || '') || !options['--identity']) throw new Error('Required: --history-id, --host, --identity');
   if (options['--apply'] && (!/^[a-f0-9]{64}$/.test(options['--expected-plan'] || '') || !/^\d+$/.test(options['--expected-version'] || ''))) throw new Error('Apply requires the reviewed plan hash and service version');
   if (options['--apply'] && options['--verify']) throw new Error('Conflicting recovery modes');
-  const records = JSON.parse(fs.readFileSync(new URL('../.release-history.json', import.meta.url), 'utf8'));
+  const records = JSON.parse(fs.readFileSync(runtime.history(fileURLToPath(new URL('../',import.meta.url)).slice(0,-1),{}), 'utf8'));
   const evidence = historyEvidence(records.find(record => record.id === options['--history-id']));
   const script = fs.readFileSync(new URL('./game-service-recovery.py', import.meta.url), 'utf8');
   const remote = ['python3', '-', '--backup', evidence.backup, '--release-evidence-base64', Buffer.from(JSON.stringify(evidence)).toString('base64')];

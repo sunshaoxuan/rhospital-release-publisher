@@ -45,7 +45,7 @@ function managedBinding(serviceDir,round,values) {
   return hash(bytes);
 }
 function bind(env,file,expected,trustFile,trustPin,serviceDir) {
-  check(!env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION && !env.RELEASE_PUBLISHER_ADMIN_PREVIEW &&
+  check(env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION===undefined && env.RELEASE_PUBLISHER_ADMIN_PREVIEW===undefined &&
     !env.RELEASE_PUBLISHER_ADMIN_INSTALL_PIN && digest(expected),'独立源授权冲突或未固定');
   const identities=new Map();
   let originalBinding;
@@ -234,7 +234,7 @@ async function execute(root,env,request,readHistory,assess,options) {
   const denied=active?crossing.review(initial,trust.p):null;
   const {jobId,publisherRoot}=options;
   check(typeof jobId==='string' && /^[0-9]+-[a-f0-9]+$/.test(jobId) &&
-    root===path.resolve(publisherRoot,'.release-worktrees',jobId),'必须使用受管任务工作树');
+    root===path.join(require('./protectedRuntime').worktrees(publisherRoot),jobId),'必须使用受管任务工作树');
   const receipt=p.adminReceipt={protocol:'admin-release/v2',target:'admin',mode:'production',sourceId,
     authorizationDigest,planDigest:p.planDigest,commit:a.candidate,tree:a.tree,image:p.imageTag,
     baseline:spec.baseline,firstInstall:a.firstInstall,topology:a.topology,database:spec.database,actions:[],runtime:spec.runtime,

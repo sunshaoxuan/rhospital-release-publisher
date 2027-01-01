@@ -1,4 +1,5 @@
 const handover=require('./adminHandover');
+const protectedRuntime=require('./protectedRuntime');
 const independentAdmin = require('./adminSourceV2');
 const adminRelease = require('./adminRelease');
 const {validatePlugin, isEnvironmentOperationId} = require('./releasePlugin');
@@ -328,8 +329,10 @@ function provenLegacyGame(item) {
 // update-publisher.ps1 links the detached service checkout directly to the installation root.
 function firstHistoryFile(env) {
   const file = historyFile(env);
-  const local = fs.lstatSync(file,{throwIfNoEntry:false});
-  const runtime = path.dirname(file);
+  const protectedMode=protectedRuntime.protectedFile(file);
+  const linkFile=protectedMode?path.resolve(__dirname,'..',DEFAULT_HISTORY_FILE):file;
+  const local = fs.lstatSync(linkFile,{throwIfNoEntry:false});
+  const runtime = path.dirname(linkFile);
   const releaseLayout = path.basename(path.dirname(runtime))==='releases' &&
     path.basename(path.dirname(path.dirname(runtime)))==='.service';
   if (env.RELEASE_PUBLISHER_HISTORY_FILE || !local?.isSymbolicLink()) {
@@ -343,24 +346,24 @@ function firstHistoryFile(env) {
   const head = text(runtime,'rev-parse','HEAD');
   const expected = path.join(home,'.service','releases',head.slice(0,12));
   const target = path.join(home,DEFAULT_HISTORY_FILE);
-  const link = fs.readlinkSync(file);
+  const link = fs.readlinkSync(linkFile);
   const gitDir = fs.realpathSync(text(runtime,'rev-parse','--absolute-git-dir'));
   if (path.basename(common)!=='.git' || path.relative(expected,runtime) ||
       path.relative(expected,fs.realpathSync(runtime)) || path.dirname(gitDir)!==path.join(common,'worktrees') ||
       path.relative(path.join(runtime,'.git'),fs.readFileSync(path.join(gitDir,'gitdir'),'utf8').trim()) ||
       fs.readFileSync(path.join(gitDir,'HEAD'),'utf8').trim()!==head ||
       !path.isAbsolute(link) || path.normalize(link)!==link || path.relative(target,link) ||
-      !fs.lstatSync(target,{throwIfNoEntry:false})?.isFile() || path.relative(target,fs.realpathSync(file)))
+      (!protectedMode && !fs.lstatSync(target,{throwIfNoEntry:false})?.isFile()) || path.relative(protectedMode?file:target,fs.realpathSync(linkFile)))
     throw Error('后台首装历史链接与本安装身份不符');
-  if (fs.lstatSync(file+'.admin-first-install',{throwIfNoEntry:false}))
+  if (fs.lstatSync(linkFile+'.admin-first-install',{throwIfNoEntry:false}))
     throw Error('运行目录存在后台首装占用，须人工复核');
-  return target;
+  return protectedMode?file:target;
 }
 
 function firstHistory(env, reservation) {
   const file = firstHistoryFile(env);
   if(frozenHistory(file) || fs.lstatSync(file+'.admin-v2-pending',{throwIfNoEntry:false}))throw Error('独立后台写入未决，须人工复核');
-  const marker = file+'.admin-first-install';
+  const marker = protectedRuntime.marker(file);
   if (reservation) {
     if (!firstReservations.has(reservation) || !fs.lstatSync(marker).isFile() ||
         fs.readFileSync(marker,'utf8') !== reservation.record) throw Error('后台首装占用身份漂移');
@@ -403,7 +406,7 @@ function reserveAdminFirst(projectRoot,request,env,jobId,checkOwner) {
   if (!plan.adminFirstInstall || request.adminPreviewDigest !== plan.adminPreviewDigest)
     throw Error('首装预览缺失或已漂移');
   const record = JSON.stringify({jobId,preview:plan.adminPreviewDigest,nonce:crypto.randomUUID()});
-  writeExclusive(firstHistoryFile(env)+'.admin-first-install',record);
+  writeExclusive(protectedRuntime.marker(firstHistoryFile(env)),record);
   const reservation = Object.freeze({record,checkOwner});
   firstReservations.add(reservation);
   return reservation;
@@ -1830,10 +1833,15 @@ async function executePlan(projectRoot, request, env = process.env, options = {}
       const tmp=file+'.'+crypto.randomUUID()+'.tmp';
       const raw=fs.readFileSync(file,'utf8');
       if(!adminRelease.same(JSON.parse(raw),entries))throw Error('历史漂移');
-      writeExclusive(tmp,consumed || handover.preserved(entries)?handover.prepend(raw,entry):JSON.stringify([entry,...entries],null,2)+'\n');
-      if(!adminRelease.same(read(),entries))throw Error('登记前历史漂移');
+      writeExclusive(tmp,protectedRuntime.protectedFile(file) || consumed || handover.preserved(entries)?handover.prepend(raw,entry):JSON.stringify([entry,...entries],null,2)+'\n');
+      if(!adminRelease.same(read(),entries) || fs.readFileSync(file,'utf8')!==raw)throw Error('登记前历史漂移');
       fs.renameSync(tmp,file);
-      if(owner && result.status==='EXECUTED')fs.unlinkSync(pending);
+      if(owner && result.status==='EXECUTED'){
+        options.checkOwner();
+        const mark=fs.lstatSync(pending);
+        if(!mark.isFile() || mark.nlink!==1 || fs.readFileSync(pending,'utf8')!==owner)throw Error('未决占用漂移');
+        fs.unlinkSync(pending);
+      }
       clearReleaseChangeAnalysisCache();
       result.historyEntryId=entry.id;
     }catch(error){
@@ -2191,9 +2199,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
 }
 
 function historyFile(env = process.env) {
-  return env.RELEASE_PUBLISHER_HISTORY_FILE
-    ? path.resolve(env.RELEASE_PUBLISHER_HISTORY_FILE)
-    : path.resolve(__dirname, '..', DEFAULT_HISTORY_FILE);
+  return protectedRuntime.history(path.resolve(__dirname,'..'),env);
 }
 
 function readReleaseHistory(projectRoot, limit = 20, env = process.env) {
@@ -2208,6 +2214,7 @@ function readReleaseHistoryAll(projectRoot, env = process.env) {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if(protectedRuntime.protectedFile(filePath) && !Array.isArray(parsed))throw Error('历史必须是数组');
     return Array.isArray(parsed) ? parsed : [];
   } catch (error) {
     return [{
@@ -2220,10 +2227,12 @@ function readReleaseHistoryAll(projectRoot, env = process.env) {
 }
 
 function frozenHistory(file){
+  if(protectedRuntime.protectedFile(file))return true;
   return fs.existsSync(file) && !!fs.lstatSync(handover.archivePath(fs.realpathSync(file)),{throwIfNoEntry:false});
 }
 function appendReleaseHistory(projectRoot, entry, env = process.env, limit = 100) {
   const filePath = historyFile(env);
+  if(protectedRuntime.protectedFile(filePath))protectedRuntime.assertIdle(filePath);
   const entries=readReleaseHistoryAll(projectRoot,env);
   if(entries.some(e=>e.id==='history-read-error'))throw Error('历史不可读，禁止覆盖');
   if (entry.releaseTarget==='admin' && entry.dryRun===false && entry.status==='EXECUTED') {
@@ -2233,7 +2242,7 @@ function appendReleaseHistory(projectRoot, entry, env = process.env, limit = 100
   }
   if(handover.preserved(entries) || frozenHistory(filePath)){
     const raw=fs.readFileSync(filePath,'utf8');
-    if(!entries.length || !adminRelease.same(JSON.parse(raw),entries))throw Error('保留历史漂移');
+    if(!adminRelease.same(JSON.parse(raw),entries))throw Error('保留历史漂移');
     const target=fs.realpathSync(filePath);
     const tmp=target+'.'+crypto.randomUUID()+'.tmp';
     writeExclusive(tmp,handover.prepend(raw,entry));

@@ -327,3 +327,7 @@ previewFile 为应用目录和版本目录之外、已存在的规范本地绝�
 仅启动服务时传给 Node 的四个变量为 RELEASE_PUBLISHER_ADMIN_V2_FILE、RELEASE_PUBLISHER_ADMIN_V2_SHA256、RELEASE_PUBLISHER_ADMIN_TRUST_FILE、RELEASE_PUBLISHER_ADMIN_TRUST_SHA256。Node 在调用 Git 或其他子进程前清除变量，独立核对运行目录、绑定与文件身份。替换同内容文件也须停止。每轮复核全部受保护文件及直接父目录，Windows 每轮通过一次 PowerShell 批量核验，进程输入只含路径，不包含文件内容。不同轮次不复用 ACL 结论。采集器启动前另验自身，部署前独立复核和 15 秒新鲜度要求不变。
 
 仅当独立站点确实无数据库依赖且不要求 API 在线时才可由运维选择[专属拓扑](design/release-plugin-producer-v1.md)，其余旧拓扑保持原语义。此批仅提供代码和合成验证，未启用现场绑定。
+
+### 受保护安装
+
+固定 8787 使用[受保护运行与交接手册](protected-runtime.md)。只读检查、计划、独立执行审批分别验收。旧授权环境阻断受管启动。工作树、历史和锁位置不得由请求或环境覆盖。原有非保护安装流程保持不变。
