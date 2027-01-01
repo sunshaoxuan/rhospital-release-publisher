@@ -85,13 +85,69 @@ $pin = @('-Approved','<核准的64位小写fingerprint>','-UserSid','<交互用�
 ~~~
 
 * 服务刚启动尚未就绪时可等待后再次显式 Verify。已有 sealed、任何状态增删或字节变化、任务不空、版本或锁不符、无法证明服务身份时禁止回退。保留双根和现场日志，隔离入口，转人工按最新状态向前恢复。若 sealed 后锁释放失败也按已开放处理，绝不能手工删锁或把 SCM 指回共享位置。
-* 拒绝任何未决后台标记、已有绑定、未知状态或非原生空任务文件。三个 JSON 文件使用直达安装根的绝对文件符号链接，诊断链接直达安装根 .service\semantic-diagnostics.clixml。两个 Junction 必须分别直达旧 .service\releases\a6d00c10be50 下同名 .runtime-status、.supplemental-verifications。只遍历实际物理目录，逐文件按原始字节复制到新 .service\evidence 后重新建链接。保留 .release-history.json.admin-first-install 和可选 .release-history.json.admin-reviewed-v1。安装根和运行配置按下文的两个独立摘要核对。旧日志、历史工作树留在原地，禁止向新根导入旧 Git 或宿主。
+* 拒绝任何未决后台标记、已有绑定、未知状态或非原生空任务文件。三个 JSON 文件使用直达安装根的绝对文件符号链接，诊断链接直达安装根 .service\semantic-diagnostics.clixml。旧 .runtime-status 和 .supplemental-verifications 分别使用下列固定链。只遍历实际物理目录，逐文件按原始字节复制到新 .service\evidence 后重新建链接。保留 .release-history.json.admin-first-install 和可选 .release-history.json.admin-reviewed-v1。安装根和运行配置按下文的两个独立摘要核对。旧日志、历史工作树留在原地，禁止向新根导入旧 Git 或宿主。
 * 后续更新仍由管理员通过新根正式更新流程进行。每份新分离树需预置运行用户精确 Git 信任和仅 release-console.log 的写权限。现有更新器不会自动预建该 ACL，未安排可信管理员在启动前完成日志配置时禁止直接更新。禁止把程序目录整体改为可写。归档历史如需在根目录创建或原子替换文件，须先解决该独立写权限需求，不能扩大运行用户对程序根的写权限。
+
+## 旧证据链核准
+
+每条链从旧安装根 .service\releases\5362f22c34a8 起，按下列次序经过 42 个目录挂载点。第 43 个节点 1283dd0937fa 的两个同名子目录必须为实体目录。禁止用系统递归浏览旧链接，禁止修链、缩短、跳转或更改 ACL。
+
+~~~text
+5362f22c34a8
+a6d00c10be50
+70306b8081ae
+6838d5558d1c
+38073124e264
+ea087b650250
+89ebc4b37d18
+699da0895ae0
+61a72de2469d
+7654ea74d288
+d7caa0bab055
+a303537584b1
+f3dfc74ff24f
+4acc6ebc578e
+5ef32885d0e5
+c14d57364d5b
+575ee02f922e
+d202254c9db4
+32baa2a0d691
+b344963725fc
+0615f476d176
+7995f370e840
+7b592dfb562d
+842e34ebbad5
+e10f35c23898
+bedb7e44565a
+3bed315d60dd
+441b4b3a3ef6
+47c7673bed98
+e194b3c1fb1c
+771205872ca1
+88b4496778ac
+e7d3ec2219c2
+13666881d589
+8a7fce06a96e
+577ea9dc3497
+05102e46039a
+96f41ec9b7ac
+864c645bba88
+bd0d796dbaeb
+21f0999c7b90
+e28033497cfb
+1283dd0937fa
+~~~
+
+每跳在原生不跟随句柄上读 FSCTL_GET_REPARSE_POINT。只接受 0xa0000003，SubstituteOffset 为零，Substitute 是以 \??\C:\workspace\rhospital-release-publisher\.service\releases\ 开头、下一节点 ID 和同名证据目录结尾的精确绝对路径。PrintOffset 等于 Substitute 字节数加 2，PrintLength 为零，末尾两个 UTF-16 零。其他形式即使解析结果相同也停止。
+
+工具分开核对各层实体祖先、每个挂载点和两个终点。持有句柄并重新按路径打开比对卷序号、文件索引、创建时间和原始数据。facts.evidenceChain 记录含路径、下一跳和稳定身份的摘要，进入核准指纹。更换工具后重新核准，不得沿用旧摘要。只在两条链均验证后从固定实体终点枚举，枚举和复制前后复核。新根仍只接受直达新证据目录的单跳 Junction，四个文件符号链接保持直达要求。
 
 ## 离线验证
 
-装有 Node 和 PowerShell 7.4 的独立开发目录中执行 node --test test/protectedMigration.test.js。夹具只加载函数和句柄类型，在临时目录模拟 Windows 链接元数据、SCM、监听与服务动作。Linux 使用真实符号链接，Junction 类型由替身提供。不会调用工具入口、任何真实服务、克隆、提权或 ACL 写入。此证据不覆盖 Windows 原生句柄、继承权限、真实进程、登录令牌、凭据、服务重启或未来更新。
+在独立可信开发目录中用普通非提升用户执行，需 Node、PowerShell 7.4 以上，Windows 临时目录须在本地 NTFS 实体路径下。不要在现场目录运行。无需传入现场文件或 SID。
 
-### 后续更新的日志准备位置
+~~~powershell
+node --test test/protectedMigration.test.js
+~~~
 
-后续经独立批准的更新窗口内，管理员可在可信新根的更新器中用 PowerShell 调试器设置一次性断点，位置为新工作树及宿主建好之后、首次 Stop-Service 之前。暂停后先确认新工作树实际提交、目录所有者、无重解析点、无额外文件，目标为该新工作树 .service\release-console.log。只对尚不存在的该文件用 FileMode.CreateNew 预建空文件，并仅加已核准 SID 的 Write 权限。核对宿主文件、父目录与 service-host.log 无用户写权限后才继续原生流程。不能使用断点或无法满足这些前提时停止，不跳过任何原生检查。此操作不属于本次迁移工具的执行范围。
+Windows 夹具在新临时目录生成 84 个空 Print Name 的真实 Junction，调用工具的原生句柄读取和复核代码。成功输出应含 links=4 junctions=84 native=True，四个文件链接使用替身。Linux 使用合成重解析原始字节、模拟身份和四个实际文件符号链接，输出 native=False。反例包含错误标签、长度、偏移、尾部、越界、回环、跳过、错名及身份变化。运行失败时保留报错，禁止提权重试。夹具不调用工具入口、真实 SCM、克隆、迁移或 ACL 写入，不能证明现场权限、真实进程和服务切换成功。

@@ -16,3 +16,7 @@
 07:33 UTC，隔离 Git 夹具发现 worktree add 会复制 config.worktree 的 false，运行配置成为 LF。改为共享 true，仅主根检出使用命令级 false。仅在新建隔离克隆按更改的命令核对三处原始 SHA256 和 status，保留既有提交 blob 的核对。
 
 07:35 UTC，双检确认文档与迁移、策略、执行器三叶，固定配置仅作为夹具输入，未调用其他产品验收。隔离 Git 克隆安装根 LF、双运行 CRLF 三处摘要相符，包含首装及归档排除时 status 均无输出。现场 Windows 权限仍需本机核验。
+
+2027-01-01 05:44 UTC，a8b11bd0 的旧证据单跳假设失效，Plain 在 a6d00c10be50 拒绝第二跳。PM 核实两条固定 43 节点链共 84 个空 Print Name 的目录挂载点。本批仅改 scripts/protected-migration.ps1、test/fixtures/protectedMigration.ps1、test/protectedMigration.test.js、中文迁移手册和本记录。保持 Plain、四个文件链接与新根单跳、原生锁、封存回退不变。预计实现 6 分钟、验证 2 分钟。先核对清单、语法、选择与数据流，仅 git commit 运行受影响的 documents 与 publisher-migration，累计推送复用有效回执。原始缓冲、祖先、持有身份、顺序或终点异常即停。仅隔离夹具，禁止现场、提权、PR、合并。远端同分支核对后停止。
+
+05:47 UTC，双检一确认 documents 30 秒和 publisher-migration 180 秒。双检二核对仅夹具可写临时 Junction，生产函数只读重解析记录，身份摘要只进入旧根核准，文件清单只从固定终点取得。Linux 合成字节及身份，Windows 非提升实测须本机执行。

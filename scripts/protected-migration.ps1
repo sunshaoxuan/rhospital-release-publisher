@@ -13,7 +13,10 @@ $new='C:\Program Files\RHospitalPublisher'
 $target='896575e3cd721b221a6f720a676b9f9d8a100b8e'
 $previous='5362f22c34a831fecadd151e66e29787d5a7c338'
 $source="$old\.service\releases\5362f22c34a8"
-$origin="$old\.service\releases\a6d00c10be50"
+$origin="$old\.service\releases\1283dd0937fa"
+$chain='5362f22c34a8,a6d00c10be50,70306b8081ae,6838d5558d1c,38073124e264,ea087b650250,89ebc4b37d18,699da0895ae0,61a72de2469d,7654ea74d288,d7caa0bab055,a303537584b1,f3dfc74ff24f,4acc6ebc578e,5ef32885d0e5,c14d57364d5b,575ee02f922e,d202254c9db4,32baa2a0d691,b344963725fc,0615f476d176,7995f370e840,7b592dfb562d,842e34ebbad5,e10f35c23898,bedb7e44565a,3bed315d60dd,441b4b3a3ef6,47c7673bed98,e194b3c1fb1c,771205872ca1,88b4496778ac,e7d3ec2219c2,13666881d589,8a7fce06a96e,577ea9dc3497,05102e46039a,96f41ec9b7ac,864c645bba88,bd0d796dbaeb,21f0999c7b90,e28033497cfb,1283dd0937fa'.Split(',')
+$junctions=@{}
+$chainSeal=@{}
 $current="$new\.service\releases\896575e3cd72"
 $rescue="$new\.service\releases\5362f22c34a8"
 $journal="$new\.service\migration.json"
@@ -141,6 +144,44 @@ function ConfigPair($base,$runtime) {
   $pair[$runtimeConfig] -ceq '94fb787e97e7c80870dc499ac53aefdd9d4e2aec2c31f632ed23c1ece3e18216') '运行配置漂移'
  return $pair
 }
+function ChainIdentity([string]$path,[string]$next) {
+ if($next){
+  if(!$junctions.ContainsKey($path)){ $junctions[$path]=[MigrationPin]::OpenHop($path) }
+  return [MigrationPin]::Confirm($junctions[$path],$path,$next)
+ }
+ return [MigrationPin]::Confirm($held[$path],$path,'')
+}
+function ConfirmOldChain {
+ $roots=@(foreach($id in $chain){ ChildPath $old ".service/releases/$id" })
+ Require ($roots.Count -eq 43 -and $roots[0] -ceq $source -and $roots[-1] -ceq $origin) '旧链端点错误'
+ $pins=@{}
+ $seen=@{}
+ # Check all physical parents before opening any mount point. Never resolve the link path.
+ $parents=[Collections.Generic.List[string]]::new()
+ for($p=[IO.Path]::GetDirectoryName($source);$p;$p=[IO.Path]::GetDirectoryName($p)){ $parents.Insert(0,$p) }
+ foreach($p in @($parents.ToArray())+$roots){
+  Plain $p $true
+  $pins[$p]=ChainIdentity $p ''
+  Require (!$seen.ContainsKey($pins[$p])) '旧链祖先身份重复'
+  $seen[$pins[$p]]=$true
+ }
+ foreach($name in $evidence){
+  for($index=0;$index -lt $roots.Count;$index++){
+   $path=ChildPath $roots[$index] $name
+   $next=''
+   if($index -lt 42){ $next=ChildPath $roots[$index+1] $name }
+   else { Plain $path $true }
+   $identity=ChainIdentity $path $next
+   Require ($identity -and !$seen.ContainsKey($identity)) '旧链身份重复'
+   $seen[$identity]=$true
+   $pins[$path]="$identity|$next"
+  }
+ }
+ $digest=Fingerprint $pins
+ if($chainSeal.Count){ Require ($chainSeal.digest -ceq $digest) '旧链拓扑或身份漂移' }
+ else { $chainSeal.digest=$digest }
+ return $digest
+}
 function Inventory($base,$runtime,$storage) {
  Boundary $base $runtime
  $map=ConfigPair $base $runtime
@@ -152,10 +193,15 @@ function Inventory($base,$runtime,$storage) {
  if(Exists (ChildPath $base "$archive")){ $map[$archive]=RawHash (ChildPath $base "$archive") }
  ExactLink (ChildPath $runtime ".service/$diag") (ChildPath $base ".service/$diag") SymbolicLink
  $map[".service/$diag"]=RawHash (ChildPath $base ".service/$diag")
+ if($base -ceq $old){
+  Require ($runtime -ceq $source -and $storage -ceq $origin) '旧证据位置错误'
+  $null=ConfirmOldChain
+ }
  foreach($n in $evidence){
-  ExactLink (ChildPath $runtime "$n") (ChildPath $storage "$n") Junction
+  if($base -cne $old){ ExactLink (ChildPath $runtime "$n") (ChildPath $storage "$n") Junction }
   Walk (ChildPath $storage "$n") $n $map
  }
+ if($base -ceq $old){ $null=ConfirmOldChain }
  CheckState $base
  return $map
 }
@@ -236,6 +282,7 @@ function OldIdentity($map,$user,$sid) {
  foreach($n in @('scripts','src','service','public')){ Walk "$source\$n" $n $facts }
  foreach($n in @('server.js','package.json')){ $facts[$n]=RawHash "$source\$n" }
  $facts[".service/$backupName"]=BackupIdentity
+ $facts.evidenceChain=ConfirmOldChain
  $script:capturedFacts=$facts
  Fingerprint $facts
 }
@@ -396,6 +443,7 @@ function Install($map) {
   [IO.File]::WriteAllBytes("$rt\.service\release-console.log",[byte[]]@())
   Grant "$rt\.service\release-console.log" $UserSid 'Write'
  }
+ $null=ConfirmOldChain
  foreach($key in $map.Keys){
   if($key -cin $config,$runtimeConfig){ continue }
   $isEvidence=$key.Split('/')[0] -in $evidence
@@ -406,6 +454,7 @@ function Install($map) {
   $inputPath=[IO.Path]::GetFullPath("$from\$key")
   CopyChecked $inputPath $dest $map[$key]
  }
+ $null=ConfirmOldChain
  foreach($n in $states[0..1]){ Grant "$new\$n" $UserSid 'Write' }
  foreach($n in $evidence){ Grant "$new\.service\evidence\$n" $UserSid Modify 'ContainerInherit,ObjectInherit' }
  foreach($rt in @($current,$rescue)){
@@ -612,6 +661,52 @@ public static class MigrationPin {
  struct Info {
   public uint attrs,ct1,ct2,at1,at2,wt1,wt2,volume,hi,lo,links,idHi,idLo;
  }
+ [DllImport("kernel32.dll", SetLastError=true)]
+ static extern bool DeviceIoControl(SafeFileHandle h,uint code,IntPtr input,uint inputSize,
+     [Out] byte[] output,uint capacity,out uint count,IntPtr overlapped);
+ public static SafeFileHandle OpenHop(string path) {
+  // OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT, no write/delete sharing.
+  var h=CreateFileW(path,0x80,1,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+  if(!h.IsInvalid) return h;
+  h.Dispose();
+  throw new InvalidOperationException("Cannot pin junction: "+path);
+ }
+ public static void Validate(byte[] raw,string next) {
+  // Mount point data: eight bytes of offsets, exact substitute, two UTF-16 NULs.
+  byte[] target=System.Text.Encoding.Unicode.GetBytes(@"\??\"+next);
+  int n=target.Length;
+  if(raw.Length!=20+n || BitConverter.ToUInt32(raw,0)!=0xa0000003 ||
+     BitConverter.ToUInt16(raw,4)!=12+n || BitConverter.ToUInt16(raw,6)!=0 ||
+     BitConverter.ToUInt16(raw,8)!=0 || BitConverter.ToUInt16(raw,10)!=n ||
+     BitConverter.ToUInt16(raw,12)!=n+2 || BitConverter.ToUInt16(raw,14)!=0 ||
+     BitConverter.ToUInt32(raw,16+n)!=0)
+   throw new InvalidOperationException("Invalid junction layout");
+  if(!System.MemoryExtensions.SequenceEqual<byte>(raw.AsSpan(16,n),target.AsSpan()))
+   throw new InvalidOperationException("Unexpected junction target");
+ }
+ static string Identity(SafeFileHandle h,string next) {
+  Info i;
+  if(!GetFileInformationByHandle(h,out i) || (i.attrs & 0x410)!=(next.Length==0?0x10:0x410)
+      || (i.idHi|i.idLo)==0) throw new InvalidOperationException("Unsafe chain identity");
+  if(next.Length!=0){
+   var raw=new byte[16384];
+   uint count;
+   if(!DeviceIoControl(h,0x900a8,IntPtr.Zero,0,raw,(uint)raw.Length,out count,IntPtr.Zero)
+       || count>raw.Length) throw new InvalidOperationException("FSCTL_GET_REPARSE_POINT failed");
+   Array.Resize(ref raw,(int)count);
+   Validate(raw,next);
+  }
+  return i.volume.ToString("x8")+":"+i.idHi.ToString("x8")+i.idLo.ToString("x8")+
+         ":"+i.ct2.ToString("x8")+i.ct1.ToString("x8");
+ }
+ public static string Confirm(SafeFileHandle pinned,string path,string next) {
+  var original=Identity(pinned,next);
+  using(var live=next.Length==0?Open(path,true):OpenHop(path)){
+   if(Identity(live,next)!=original || Identity(pinned,next)!=original)
+    throw new InvalidOperationException("Chain path replaced: "+path);
+  }
+  return original;
+ }
  public static SafeFileHandle Open(string path,bool directory) {
   var h=CreateFileW(path,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
   Info i;
@@ -634,5 +729,6 @@ try {
 } finally {
  if($owns){ $mutex.ReleaseMutex() }
  $mutex.Dispose()
+ foreach($h in $junctions.Values){ $h.Dispose() }
  foreach($h in $held.Values){ if($h){ $h.Dispose() } }
 }

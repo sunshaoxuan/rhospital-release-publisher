@@ -59,7 +59,7 @@ Deny { GitAt $old @('status') } '共享根'
 $old=ChildPath $Sandbox old
 $new=ChildPath $Sandbox new
 $source=ChildPath $old '.service/releases/5362f22c34a8'
-$origin=ChildPath $old '.service/releases/a6d00c10be50'
+$origin=ChildPath $old '.service/releases/1283dd0937fa'
 $current=ChildPath $new '.service/releases/896575e3cd72'
 $rescue=ChildPath $new '.service/releases/5362f22c34a8'
 $journal=ChildPath $new '.service/migration.json'
@@ -123,15 +123,104 @@ function LinkInfo($link) {
 }
 foreach($n in $states){ ModelLink $n (ChildPath $old $n) SymbolicLink }
 ModelLink ".service/$diag" (ChildPath $old ".service/$diag") SymbolicLink
-foreach($n in $evidence){
- Folder "$origin/$n/child"
- Put "$origin/$n/child/result.json" '{"test":123}'
- ModelLink $n (ChildPath $origin $n) Junction
+Require ((Digest ([Text.Encoding]::ASCII.GetBytes(($chain -join ',')))) -ceq
+ 'f8e4b4460e2b1ce34566656d5edaed7b0405a9cdecb156b69ad996d95df001dd') 'fixed chain order'
+# Independent byte encoder for the field layout. No fixture writer is shipped in the tool.
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class FixturePoint {
+ public static byte[] Buffer(string dest){
+  byte[] name=System.Text.Encoding.Unicode.GetBytes(@"\??\"+dest);
+  using(var m=new MemoryStream()){
+   using(var w=new BinaryWriter(m)){
+    w.Write(0xa0000003u); w.Write((ushort)(name.Length+12)); w.Write((ushort)0);
+    w.Write((ushort)0); w.Write((ushort)name.Length); w.Write((ushort)(name.Length+2));
+    w.Write((ushort)0); w.Write(name); w.Write(0);
+   }
+   return m.ToArray();
+  }
+ }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+ static extern SafeFileHandle CreateFileW(string p,uint access,uint share,IntPtr sa,uint mode,uint flags,IntPtr t);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ static extern bool DeviceIoControl(SafeFileHandle h,uint code,byte[] input,uint size,
+    IntPtr output,uint cap,out uint used,IntPtr ov);
+ public static void Make(string p,byte[] data){
+  Directory.CreateDirectory(p);
+  using(var h=CreateFileW(p,0x40000000,0,IntPtr.Zero,3,0x02200000,IntPtr.Zero)){
+   uint used;
+   if(h.IsInvalid || !DeviceIoControl(h,0x900a4,data,(uint)data.Length,IntPtr.Zero,0,out used,IntPtr.Zero))
+    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+  }
+ }
 }
+'@
+$sampleNext='C:\workspace\rhospital-release-publisher\.service\releases\a6d00c10be50\.runtime-status'
+$raw=[FixturePoint]::Buffer($sampleNext)
+[MigrationPin]::Validate($raw,$sampleNext)
+foreach($pos in @(0,4,6,8,10,12,14,16,($raw.Length-4),($raw.Length-1))){
+ $bad=$raw.Clone()
+ $bad[$pos]=$bad[$pos] -bxor 1
+ Deny { [MigrationPin]::Validate($bad,$sampleNext) } 'junction'
+}
+Deny { [MigrationPin]::Validate([byte[]]($raw+0),$sampleNext) } 'layout'
+Deny { [MigrationPin]::Validate([byte[]]$raw[0..($raw.Length-2)],$sampleNext) } 'layout'
+foreach($wrong in @($sampleNext.Replace('a6d00c10be50','5362f22c34a8'),
+ $sampleNext.Replace('a6d00c10be50','70306b8081ae'),$sampleNext.Replace('.runtime-status','.supplemental-verifications'),
+ $sampleNext.Replace('C:\','D:\'),'..\other','.runtime-status')){
+ Deny { [MigrationPin]::Validate([FixturePoint]::Buffer($wrong),$sampleNext) } 'junction'
+}
+$points=@{}
+$dirs=@(foreach($id in $chain){ ChildPath $old ".service/releases/$id" })
+foreach($dir in $dirs){ Folder $dir }
+foreach($name in $evidence){
+ Folder "$origin/$name/child"
+ Put "$origin/$name/child/result.json" '{"test":123}'
+ for($idx=0;$idx -lt 42;$idx++){
+  $at=ChildPath $dirs[$idx] $name
+  $next=ChildPath $dirs[$idx+1] $name
+  $points[$at]=[FixturePoint]::Buffer($next)
+  if($IsWindows){ [FixturePoint]::Make($at,$points[$at]) }
+ }
+}
+if(!$IsWindows){
+ function ChainIdentity([string]$path,[string]$next){
+  if($next){ [MigrationPin]::Validate($points[$path],$next) }
+  return $path
+ }
+}
+$initial=ConfirmOldChain
+Require ($points.Count -eq 84 -and (!$IsWindows -or $junctions.Count -eq 84)) '84 mount points'
+$realIdentity=(Get-Item Function:ChainIdentity).ScriptBlock
+function ChainIdentity([string]$path,[string]$next){
+ $found=& $realIdentity $path $next
+ if($path -ceq $replaced){ return 'different-id' }
+ return $found
+}
+$replaced=ChildPath $dirs[22] '.runtime-status'
+Deny { ConfirmOldChain } '身份漂移'
+$replaced=ChildPath $origin '.supplemental-verifications'
+Deny { ConfirmOldChain } '身份漂移'
+$replaced=''
+Set-Item Function:ChainIdentity $realIdentity
+$chain[2],$chain[3]=$chain[3],$chain[2]
+Deny { ConfirmOldChain } 'junction'
+$chain[2],$chain[3]=$chain[3],$chain[2]
+Require ((ConfirmOldChain) -ceq $initial) 'chain pin'
+if($IsWindows){
+ $one=ChildPath $dirs[1] '.runtime-status'
+ $other=ChildPath $dirs[2] '.runtime-status'
+ Deny { [MigrationPin]::Confirm($junctions[$one],$other,$other) } 'junction'
+ Deny { [MigrationPin]::Open($one,$true) } 'Unsafe physical path'
+}
+Deny { Inventory $old $source $dirs[1] } '旧证据位置'
 function Sample { Inventory $old $source $origin }
 $map=Sample
 Require (!$map.ContainsKey(".service/$backupName") -and $map[$runtimeConfig] -cne $map[$config]) 'backup copied or config missing'
-Require ($links.Count -eq 6 -and $map[$marker] -ceq (Digest ([IO.File]::ReadAllBytes("$old/$marker"))) -and
+Require ($links.Count -eq 4 -and $map[$marker] -ceq (Digest ([IO.File]::ReadAllBytes("$old/$marker"))) -and
  $map[$archive] -and $map['.runtime-status/child/result.json']) 'missing raw state'
 $baseline=Fingerprint $map
 CopyChecked (ChildPath $old $marker) (ChildPath $new $marker) $map[$marker]
@@ -214,4 +303,4 @@ $Action='Rollback'
 Deny { Transition $j (ServiceInfo) } '开放写入'
 Require ((StageFor Rollback $false $source $false $true $false) -ceq $rescue) 'stopped recovery'
 Require ($script:neg -ge 20) 'negative coverage'
-"migration_fixture=PASS negatives=$script:neg links=6 switch=1 rollback=1 sealed=1"
+"migration_fixture=PASS negatives=$script:neg links=4 junctions=84 native=$IsWindows switch=1 rollback=1 sealed=1"
