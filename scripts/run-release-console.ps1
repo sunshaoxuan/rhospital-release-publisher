@@ -100,20 +100,24 @@ function Set-AdminPreviewBinding {
         if ((Get-Item -Force -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint -or
             $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18','S-1-5-32-544') { throw 'Invalid protected owner or path' }
         $allow = if ($dir -eq (Join-Path $service.FullName 'history')) {2} elseif ($dir -in $service.FullName,(Join-Path $service.FullName 'worktrees')) {4} else {0}
+        $child=$false
+        $inherit=if ($allow -eq 2) { [Security.AccessControl.InheritanceFlags]::ObjectInherit } else { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+        if ($allow -and $dir -ne $service.FullName -and !$acl.AreAccessRulesProtected) { throw 'Inherited runtime directory ACL' }
         $effective=0
         foreach ($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
           $id=$r.IdentityReference.Value
           if ($r.AccessControlType -ne 'Allow') { throw 'Unexpected deny rule' }
           if ($id -in 'S-1-5-18','S-1-5-32-544') { continue }
           if ($id -eq 'S-1-3-0' -and ($dir -eq $service.FullName -or ($r.IsInherited -and !$allow)) -and [int]$r.PropagationFlags -eq 2 -and
-              [int]$r.InheritanceFlags -eq 3 -and [int]$r.FileSystemRights -in 0x301bf,0x1301bf) { continue }
+              [int]$r.InheritanceFlags -eq 3 -and [int]$r.FileSystemRights -in 0x301bf,0x1301bf) { $child=$true; continue }
           if ($id -ne $sid) { throw 'Unexpected protected principal' }
           if ([int]$r.PropagationFlags -eq 2 -and $dir -ne $service.FullName -and $allow -and
-              [int]$r.FileSystemRights -in 0x301bf,0x1301bf -and [int]$r.InheritanceFlags -eq ($allow-1)) { continue }
+              [int]$r.FileSystemRights -in 0x301bf,0x1301bf -and [int]$r.InheritanceFlags -eq $inherit) { $child=$true; continue }
           $mask=[int]$r.FileSystemRights
           if (($mask -band 0xd0156 -band (-bnot $allow)) -or (($mask -band $allow) -and $r.InheritanceFlags)) { throw 'Excess protected access' }
           if (!($r.PropagationFlags -band 2)) { $effective=$effective -bor $mask }
         }
+        if ($allow -and !$child) { throw 'Missing protected inheritance' }
         if (($effective -band ($allow -bor 0x20089)) -ne ($allow -bor 0x20089)) { throw 'Missing protected access' }
       }
     }

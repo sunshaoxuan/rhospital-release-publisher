@@ -1,10 +1,11 @@
 #requires -Version 7.4
 [CmdletBinding(PositionalBinding=$false)]
 param(
- [ValidateSet('Check','Prepare','Install','Enable','Reload','Revoke')][string]$Action='Check',
+ [ValidateSet('Check','PrepareTools','Prepare','Install','Enable','Reload','Revoke')][string]$Action='Check',
  [string]$Commit='896575e3cd721b221a6f720a676b9f9d8a100b8e',
  [string]$UserSid,[string]$HostSha256,[string]$ContentHash,[string]$HistorySha256,
- [string]$BindingSha256,[string]$ExecutionSha256
+ [string]$BindingSha256,[string]$ExecutionSha256,
+ [byte[]]$ToolBytes,[string]$ToolSha256
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -17,13 +18,38 @@ $target="$state\.release-history.json"
 $binding="$svc\admin-v2-8787.json"
 $execute="$svc\admin-execute-8787.json"
 $lock="$svc\publisher-operation.lock"
-$trusted='C:\Program Files\RHospitalMigration'
+$toolParent='C:\Program Files\RHospitalMigration'
+$trusted="$toolParent\ProtectedRuntime"
+$installer='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $name='RHospitalReleaseConsole'
 $admins='S-1-5-18','S-1-5-32-544'
 function Need($ok,[string]$why){ if(!$ok){ throw "BLOCKED $why" } }
 function Exists($p){ [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($p),[IO.Path]::GetFileName($p)).Length -ne 0 }
 function Digest($p){ [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($p))).ToLowerInvariant() }
 function Json($p){ ConvertFrom-Json -AsHashtable -NoEnumerate -InputObject ([Text.UTF8Encoding]::new($false,$true).GetString([IO.File]::ReadAllBytes($p))) }
+function AncestorRules($p,$owner,$rows){
+ Need ($owner -in $admins -or $owner -eq $installer) "ancestor owner $p"
+ foreach($r in $rows){
+  $id=$r.IdentityReference.Value
+  if($r.AccessControlType -ne 'Allow' -or $id -in $admins -or $id -eq $installer){continue}
+  if($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly){continue}
+  # Only the volume root has the migration's Authenticated Users subdirectory exception.
+  $forbidden=if($p -ceq 'C:\' -and $id -eq 'S-1-5-11'){0xd0152}else{0xd0156}
+  Need (!([int]$r.FileSystemRights -band $forbidden)) "ancestor write $p"
+ }
+}
+function ToolAncestors {
+ foreach($p in 'C:\','C:\Program Files',$toolParent){
+  $i=Get-Item -LiteralPath $p -Force
+  PlainItem $i $p $false
+  $acl=Get-Acl -LiteralPath $p
+  AncestorRules $p $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+ }
+}
+function ChildFlags($role){
+ if($role -eq 'history'){return [Security.AccessControl.InheritanceFlags]::ObjectInherit}
+ [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+}
 function Rules($role,$owner,$rows){
  Need ($owner -in $admins -or ($role -eq 'data' -and $owner -eq $UserSid)) "owner $role"
  $allow=switch($role){'service'{4} 'work'{4} 'history'{2} 'data'{0x10116} 'original'{0x116} default{0}}
@@ -35,7 +61,7 @@ function Rules($role,$owner,$rows){
   Need ($r.AccessControlType -eq 'Allow') "deny $role"
   if($id -in $admins){continue}
   if([int]$r.PropagationFlags -eq 2){
-   $inherit=if($role -eq 'history'){1}else{3}
+   $inherit=ChildFlags $role
    Need (((($role -eq 'service' -or ($role -eq 'read' -and $r.IsInherited)) -and $id -eq 'S-1-3-0') -or ($role -in 'work','history' -and $id -eq $UserSid)) -and
     [int]$r.InheritanceFlags -eq $inherit -and $mask -in 0x301bf,0x1301bf) "inheritance $role"
    $child=$true
@@ -48,11 +74,16 @@ function Rules($role,$owner,$rows){
  Need (($seen -band 0x20089) -eq 0x20089 -and ($seen -band $allow) -eq $allow) "missing rights $role"
  if($role -in 'service','history','work'){Need $child "missing inheritance $role"}
 }
-function Inspect($p,$role='read',[switch]$File){
- $i=Get-Item -LiteralPath $p -Force
- Need ($i.FullName -ceq $p -and $i.PSIsContainer -ne $File.IsPresent -and !$i.LinkType -and
+function PlainItem($i,$p,$isFile){
+ Need ($i.FullName -ceq $p -and $i.PSIsContainer -ne $isFile -and !$i.LinkType -and
   !($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) "path $p"
+}
+function Inspect($p,$role='read',[switch]$File){
+ PlainItem (Get-Item -LiteralPath $p -Force) $p $File.IsPresent
  $acl=Get-Acl -LiteralPath $p
+ if($p -ceq $trusted -or $role -in 'history','work'){
+  Need $acl.AreAccessRulesProtected "unexpected inherited ACL $p"
+ }
  Rules $role $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
 }
 function Link($p,$to){
@@ -210,24 +241,50 @@ function Mode {
  'none'
 }
 function PrivateAcl($p,[string]$kind){
- $dir=$kind -in 'work','history'
- $acl=Get-Acl -LiteralPath $p
+ $dir=$kind -in 'work','history','tools'
+ $acl=if($kind -eq 'tools'){[Security.AccessControl.DirectorySecurity]::new()}else{Get-Acl -LiteralPath $p}
  $acl.SetAccessRuleProtection($true,$false)
  $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
- foreach($rule in @($acl.Access)){ $acl.RemoveAccessRuleSpecific($rule) }
+ if($kind -ne 'tools'){foreach($rule in @($acl.Access)){ $acl.RemoveAccessRuleSpecific($rule) }}
  foreach($id in $admins+@($UserSid)){
   $rights=if($id -ne $UserSid){'FullControl'}elseif($kind -eq 'data'){'Modify'}else{'ReadAndExecute'}
   $flags=if($dir){3}else{0}
   $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($id),$rights,$flags,0,'Allow'))
  }
- if($dir){
+ if($kind -in 'work','history'){
   $user=[Security.Principal.SecurityIdentifier]::new($UserSid)
   $right=if($kind -eq 'work'){'CreateDirectories'}else{'CreateFiles'}
-  $inherit=if($kind -eq 'work'){3}else{1}
+  $inherit=ChildFlags $kind
   $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,$right,0,0,'Allow'))
   $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'Modify',$inherit,2,'Allow'))
  }
- Set-Acl -LiteralPath $p -AclObject $acl
+ if($kind -eq 'tools'){
+  [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($p),$acl)
+ }else{ Set-Acl -LiteralPath $p -AclObject $acl }
+}
+function NewToolHome {
+ Need (!(Exists $trusted)) 'ProtectedRuntime already exists'
+ $tmp="$toolParent\.prepare-$([guid]::NewGuid())"
+ Need (!(Exists $tmp)) 'tool staging collision'
+ PrivateAcl $tmp tools
+ Inspect $tmp
+ [IO.Directory]::Move($tmp,$trusted)
+ Inspect $trusted
+}
+function WriteNew($path,[byte[]]$bytes){
+ $stream=[IO.File]::Open($path,'CreateNew','Write','None')
+ try{ $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+ finally{ $stream.Dispose() }
+}
+function PrepareTools {
+ Need (!$PSCommandPath -and $ToolBytes.Length -gt 0 -and $ToolSha256 -cmatch '^[a-f0-9]{64}$' -and
+   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($ToolBytes)).ToLowerInvariant() -ceq $ToolSha256) 'verified tool bytes required'
+ NewToolHome
+ $tool="$trusted\protected-runtime.ps1"
+ WriteNew $tool $ToolBytes
+ PrivateAcl $tool read
+ Material $tool $ToolSha256
+ "TOOLS_PREPARED sha256=$ToolSha256"
 }
 function PrepareState {
  foreach($kind in 'history','work'){
@@ -262,6 +319,12 @@ function Run {
  Need ($admin -eq ($Action -ne 'Check')) 'Check requires an unelevated session, maintenance requires elevation'
  EnvironmentCheck
  Need ($Commit -cmatch '^[a-f0-9]{40}$' -and $UserSid -cmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -and $me.User.Value -ceq $UserSid) 'approved version/run user'
+ ToolAncestors
+ if($Action -eq 'PrepareTools'){ PrepareTools; return }
+ Need (!$ToolBytes -and !$ToolSha256) 'unexpected bootstrap input'
+ Inspect $trusted
+ Need ($PSCommandPath -ceq "$trusted\protected-runtime.ps1") 'tool location'
+ Inspect $PSCommandPath read -File
  foreach($hash in $HostSha256,$ContentHash,$HistorySha256){Need ($hash -cmatch '^[a-f0-9]{64}$') 'provide approved host, content and history digests'}
  $rt="$svc\releases\$($Commit.Substring(0,12))"
  $exe="$rt\.service\RHospitalReleaseConsoleService.build.exe"
@@ -273,9 +336,6 @@ function Run {
   Need (Exists $state) 'workspace not prepared'
   return "CHECKED commit=$Commit binding=$before acl=static executionNotTested=true"
  }
- Inspect $trusted
- Need ($PSCommandPath -ceq "$trusted\protected-runtime.ps1") 'tool location'
- Inspect $PSCommandPath read -File
  $expected=$before
  switch($Action){
   Prepare { Need (!(Exists $state)) 'already prepared' }

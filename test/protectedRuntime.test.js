@@ -104,16 +104,19 @@ test('execution needs an independent, live, exact plan and immutable binding',t=
  assert.throws(()=>verify(planDigest));
 });
 
-test('maintenance defaults to inspection, exact ACL model accepts inherit-only and rejects effective write',()=>{
+test('maintenance defaults to inspection, exact ACL model accepts inherit-only and rejects effective write',t=>{
  const source=fs.readFileSync(path.join(__dirname,'../scripts/protected-runtime.ps1'),'utf8');
  assert.match(source,/\$Action='Check'/);
  assert.doesNotMatch(source,/api\/(?:plan|execute|changes)|Start-Process|SetEnvironmentVariable|Invoke-Expression/);
  assert.ok(source.indexOf("if($Action -eq 'Check')")<source.indexOf(' $token=[guid]'));
+ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'tool-home-'));
+ t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
+ assert.ok(source.includes(String.raw`$trusted="$toolParent\ProtectedRuntime"`));
  const ps=`
   $ErrorActionPreference='Stop'
   $text=[IO.File]::ReadAllText('scripts/protected-runtime.ps1')
   $tree=[Management.Automation.Language.Parser]::ParseInput($text,[ref]$null,[ref]$null)
-  $tree.FindAll({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in 'Need','Rules','EnvironmentCheck'},$true) |
+  $tree.FindAll({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in 'Need','Rules','EnvironmentCheck','AncestorRules','ChildFlags','PlainItem','WriteNew','NewToolHome','Exists'},$true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
   $admins=@('system','admins')
   $UserSid='user'
@@ -124,7 +127,40 @@ test('maintenance defaults to inspection, exact ACL model accepts inherit-only a
   $rx=Row user 0x1200a9 3
   $child=Row S-1-3-0 0x1301bf 3 2
   Rules service admins @($rx,(Row user 4),$child)
-  Rules history admins @($rx,(Row user 2),(Row user 0x1301bf 1 2))
+  $installer='installer'
+  $old=@((Row users 0x1200a9 3),(Row packages 0x1200a9 3),(Row installer 0x1f01ff 3))
+  AncestorRules parent installer $old
+  Reject {Rules read admins ($old+@($rx))}
+  Reject {AncestorRules parent user $old}
+  foreach($bad in 2,4,64,65536,262144,524288){
+   Reject {AncestorRules parent installer ($old+@((Row users $bad)))}
+  }
+  $item=@{FullName='parent';PSIsContainer=$true;LinkType=$null;Attributes=16}
+  PlainItem $item parent $false
+  $item.Attributes=1040
+  Reject {PlainItem $item parent $false}
+  $item.Attributes=16
+  $item.LinkType='Junction'
+  Reject {PlainItem $item parent $false}
+  $trusted=$env:EXISTING_DIRECTORY
+  Reject {NewToolHome}
+  $file=Join-Path $trusted 'synthetic'
+  WriteNew $file ([byte[]]@(1,2))
+  Reject {WriteNew $file ([byte[]]@(3))}
+  if([IO.File]::ReadAllBytes($file).Length -ne 2){throw 'overwritten'}
+  $object=[int][Security.AccessControl.InheritanceFlags]::ObjectInherit
+  $container=[int][Security.AccessControl.InheritanceFlags]::ContainerInherit
+  if((ChildFlags history) -ne $object){throw 'history must inherit to files'}
+  Rules history admins @($rx,(Row user 2),(Row user 0x1301bf $object 2))
+  Reject {Rules history admins @($rx,(Row user 2),(Row user 0x1301bf $container 2))}
+  $inherited=Row user 0x1301bf
+  $inherited.IsInherited=$true
+  Rules data user @($inherited)
+  Rules data admins @((Row user 0x1301bf))
+  Reject {Rules data user @((Row user 0x1200a9))}
+  Reject {Rules data user @($inherited,$child)}
+  Reject {Rules data user @($inherited,(Row user 0x40000))}
+  Reject {Rules history admins @($rx,(Row user 2),$child)}
   Rules work admins @($rx,(Row user 4),(Row user 0x1301bf 3 2))
   Rules read admins @($rx)
   Reject { Rules service admins @($rx,(Row user 4),(Row S-1-3-0 0x1301bf 3)) }
@@ -136,7 +172,7 @@ test('maintenance defaults to inspection, exact ACL model accepts inherit-only a
   $env:RELEASE_PUBLISHER_ADMIN_AUTHORIZATION='synthetic'
   try{EnvironmentCheck;throw 'missing legacy block'}catch{if($_.Exception.Message -notmatch 'Process/RELEASE_PUBLISHER_ADMIN_AUTHORIZATION'){throw}}
   'ACL_PASS'`;
- assert.equal(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',ps],{encoding:'utf8'}).trim(),'ACL_PASS');
+ assert.equal(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',ps],{encoding:'utf8',env:{...process.env,EXISTING_DIRECTORY:temp}}).trim(),'ACL_PASS');
 });
 
 test('core on relocated storage keeps all prior bytes, forbids rewrites and preserves pending failures',t=>{

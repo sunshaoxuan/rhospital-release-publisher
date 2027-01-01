@@ -6,3 +6,7 @@
 
 前检补充直接消费者 test/changeValidationPolicy.test.js 的精确入口断言，登记既有 test/releaseHistoryMigration.test.js 与新工具测试，纳入同一 admin 组。两个脚本按 PowerShell AST 验证。应用驱动与外部站点仅用本地夹具替身，原 Source、影响评估、签名、部署与恢复门禁保留。
 计划组的 gameImageFixture.py 缺少 javac 命令。原 PATH 内补本机 OpenJDK 21 的 jdk.compiler 与 jdk.jdeps 标准 Main 入口。git commit 触发计划组复测和首次 Source，文档因本行失效，其余 policy、runner、admin、console、recovery、plugin 回执有效。
+
+## f7c75572 本机复核后的最小修复冻结
+
+失效输入为旧工具父目录继承的只读主体与 history 误用 ContainerInherit 数值 1，实际 ObjectInherit 为 2。限定 scripts/protected-runtime.ps1、scripts/run-release-console.ps1、test/protectedRuntime.test.js、docs/protected-runtime.md 和本记录。直接影响管理员一次性准备、固定输入解析、状态 ACL 创建、Facts 和启动验权。保留其他门禁与原有回执。先做 AST、语法和选择核对，git commit 原生执行 documents、publisher-admin、publisher-plan，预计 2 至 4 分钟，超时或失败即定位。只用合成祖先、严格子目录、历史子文件继承、拒绝覆盖与链接正反例，不执行 Windows 维护。推送仅核对回执及远端身份。
