@@ -173,7 +173,7 @@ function CandidateIdentity {
  Need (($changed -join "`n") -ceq ($receipt.changedPaths -join "`n")) 'incomplete release-source scope'
  # Pin the reviewed boot contract even for a squash merge.
  $required=@{
-  'server.js'='bc5c1d6f6f0c450e364aec2b76e4ce9821cd61b0'
+  'server.js'='493809b792b24d48f78ab91c406e92f6c4c10ffa'
   'scripts/run-release-console.ps1'='92ece684144758f4aa5e9428a680709f188b2ee8'
   'scripts/protected-runtime.ps1'='febfe3634029bc35677087f000d071041da83358'
   'src/protectedRuntime.js'='ddc52beaad5b22318ecda93affae37b0cd8b3eb8'

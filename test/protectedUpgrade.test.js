@@ -67,7 +67,7 @@ test('upgrade requires strict evidence, local trust, exact version, idle barrier
  $members=@(
   'febfe3634029bc35677087f000d071041da83358 scripts/protected-runtime.ps1',
   '92ece684144758f4aa5e9428a680709f188b2ee8 scripts/run-release-console.ps1',
-  'bc5c1d6f6f0c450e364aec2b76e4ce9821cd61b0 server.js',
+  '493809b792b24d48f78ab91c406e92f6c4c10ffa server.js',
   'ddc52beaad5b22318ecda93affae37b0cd8b3eb8 src/protectedRuntime.js',
   '8bed48b037a16fe2d86944a23c98363b75951e8a service/RHospitalReleaseConsoleService.cs'
  )
@@ -83,6 +83,8 @@ test('upgrade requires strict evidence, local trust, exact version, idle barrier
  }
  CandidateIdentity
  $good=$listing
+ $listing=$good.Replace('493809b792b24d48f78ab91c406e92f6c4c10ffa','bc5c1d6f6f0c450e364aec2b76e4ce9821cd61b0')
+ Reject {CandidateIdentity}
  $listing=$good.Replace('100644','120000')
  Reject {CandidateIdentity}
  $listing=$good.Replace('server.js','server2.js')
