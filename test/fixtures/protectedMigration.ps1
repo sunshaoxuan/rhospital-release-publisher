@@ -221,7 +221,9 @@ $points=@{}
 $dirs=@(foreach($id in $chain){ ChildPath $old ".service/releases/$id" })
 foreach($dir in $dirs){ Folder $dir }
 foreach($name in $evidence){
- Folder "$origin/$name/child"
+ Folder "$origin/$name/child/deep/empty"
+ Put "$origin/$name/child/deep/result.json" 'deep'
+ Put "$origin/$name/game.json" 'game'
  Put "$origin/$name/child/result.json" '{"test":123}'
  for($idx=0;$idx -lt 42;$idx++){
   $at=ChildPath $dirs[$idx] $name
@@ -267,7 +269,85 @@ Require (!$map.ContainsKey(".service/$backupName") -and $map[$runtimeConfig] -cn
 Require ($links.Count -eq 4 -and $map[$marker] -ceq (Digest ([IO.File]::ReadAllBytes("$old/$marker"))) -and
  $map[$archive] -and $map['.runtime-status/child/result.json']) 'missing raw state'
 $baseline=Fingerprint $map
-CopyChecked (ChildPath $old $marker) (ChildPath $new $marker) $map[$marker]
+Folder "$new/.service/evidence"
+$reverse=[Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+$keys=[string[]]@($map.Keys)
+[Array]::Sort($keys,[StringComparer]::Ordinal)
+[Array]::Reverse($keys)
+foreach($k in $keys){ $reverse.Add($k,$map[$k]) }
+foreach($badPath in @('.runtime-status/../other','.runtime-status//game.json','.runtime-status/x:ads',
+  '.runtime-status/a\b','.runtime-status/COM1.txt','.runtime-status/missing/result','.runtime-status/game.json/file',
+  '.runtime-status/game.json.', '.service/migration.json','/absolute')){
+ $reverse.Add($badPath,'a'*64)
+ Deny { CopyInventory $reverse } '非法复制|复制父目录|未知复制'
+ $reverse.Remove($badPath)
+}
+$reverse.Add('.runtime-status/child/RESULT.JSON',$map['.runtime-status/child/result.json'])
+Deny { CopyInventory $reverse } '碰撞'
+$reverse.Remove('.runtime-status/child/RESULT.JSON')
+Require (![IO.Directory]::GetFileSystemEntries("$new/.service/evidence").Length -and
+ ![IO.File]::Exists("$new/$marker")) 'rejected plan wrote files'
+Put "$new/$archive" 'unrelated'
+Deny { CopyInventory $reverse } '状态目标已存在'
+Require ([IO.File]::ReadAllText("$new/$archive") -ceq 'unrelated') 'overwrite'
+[IO.File]::Delete("$new/$archive")
+CopyInventory $reverse
+foreach($k in $map.Keys){
+ if($k -cin $config,$runtimeConfig){ continue }
+ $dest=if($k.Split('/')[0] -cin $evidence){ChildPath $new ".service/evidence/$k"}else{ChildPath $new $k}
+ if($map[$k] -ceq 'directory'){ Plain $dest $true }
+ else{ Require ((RawHash $dest) -ceq $map[$k]) "copy drift $k" }
+}
+Deny { CopyInventory $reverse } '目标证据目录非空'
+Require (!(Exists (ChildPath $new ".service/$backupName"))) 'old backup copied'
+& {
+ foreach($extra in @('.service/migration.json','.service/publisher-operation.lock','.service/admin-v2-8787.json','.release-jobs.json')){
+  $extraPath=ChildPath $Sandbox 'unexpected'
+  Folder $extraPath
+  $leaf=Split-Path $extra -Leaf
+  Put "$extraPath/$leaf" 'unexpected'
+  $new=$extraPath
+  Deny { FailureWalk $extraPath @{} } '额外状态'
+  [IO.File]::Delete("$extraPath/$leaf")
+ }
+ $new=ChildPath $Sandbox new
+ Deny { FailureShape @{} } '额外状态'
+ Deny { [MigrationPin]::Isolate('other','different','pin',$null) } 'boundary'
+ # No live process or rename API. Exercise the two-stage approval decisions.
+ $fake=@{source='failed';destination='sibling'}
+ $files=@{'log'=@{hash='unchanged'}}
+ $digest=FailureDigest $files $fake
+ $files.log.hash='changed'
+ Require ((FailureDigest $files $fake) -cne $digest) 'quarantine digest'
+ $script:attempt=0
+ function FailureList {
+  $script:attempt++
+  $value=if($script:attempt -eq 2 -and $drift){'changed'}else{$digest}
+  return @{approval=$value;facts=@{root=@{identity='pin'}}}
+ }
+ $sealedRoot=ChildPath $Sandbox 'sibling'
+ function MoveFailed($report){
+  [IO.Directory]::Move("$Sandbox/failed",$sealedRoot)
+ }
+ Folder "$Sandbox/failed"
+ Put "$Sandbox/failed/data" 'intact'
+ $drift=$false
+ $Action='ListFailed'
+ Require ((FailedInstall).approval -ceq $digest) 'read-only list'
+ $Action='IsolateFailed'
+ $FailureApproval='unapproved'
+ Deny { FailedInstall } '独立核准'
+ $script:attempt=0
+ $FailureApproval=$digest
+ $drift=$true
+ Deny { FailedInstall } '清单漂移'
+ $drift=$false
+ Folder $sealedRoot
+ Deny { FailedInstall } '禁止覆盖'
+ [IO.Directory]::Delete($sealedRoot)
+ Require ((FailedInstall).result -ceq 'ISOLATED' -and [IO.File]::ReadAllText("$sealedRoot/data") -ceq 'intact') 'move unchanged'
+}
+
 Deny { CopyChecked (ChildPath $old $archive) (ChildPath $new $archive) $map[$marker] } "复制源漂移"
 Require ((RoleMask read) -eq 0 -and (RoleMask lockParent) -eq 4 -and !((RoleMask log) -band 0xd0000) -and ((RoleMask data) -band 0x10000)) "role separation"
 foreach($name in $links.Keys){
@@ -347,4 +427,4 @@ $Action='Rollback'
 Deny { Transition $j (ServiceInfo) } '开放写入'
 Require ((StageFor Rollback $false $source $false $true $false) -ceq $rescue) 'stopped recovery'
 Require ($script:neg -ge 20) 'negative coverage'
-"migration_fixture=PASS negatives=$script:neg links=4 junctions=84 gitPair=2 native=$IsWindows switch=1 rollback=1 sealed=1"
+"migration_fixture=PASS negatives=$script:neg links=4 junctions=84 gitPair=2 orderedCopy=1 quarantine=1 native=$IsWindows switch=1 rollback=1 sealed=1"

@@ -43,6 +43,40 @@ if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tool -Algorithm SHA256).
 * 文件版本必须为 2.50.1.windows.1，原始 SHA256 为 C954FCC8E65A38450895CA65D308ECAEE63F044D16494B5385FAA5E036A3FACB，Authenticode 状态为 Valid，签名证书指纹为 3EB14A3AEF84B7153E139397F0A49E2FAC662B0E。输出 key 按卷、文件 ID、创建时间、SHA256 排列。升级、替换或增加硬链接均须停止并独立复核。
 * 工具以不跟随重解析点且拒绝共享写入和删除的句柄固定两个文件，核对祖先、所有者及 ACL。管理员流程在每次 Git 调用前后复核句柄、磁盘文件身份、原始摘要和权限，工作树检查完成后再次验证签名和版本。只启动 git.exe。GitCheck 不验证远端访问、凭据、编译器、服务或运行用户实际令牌。
 
+## 本次 Prepare 失败目录的独立处置
+
+仅适用于 5da4273d 在复制 .runtime-status/game.json 前中断的这一份目录。先核准新版工具的原始摘要，在保护目录内使用已有管理员窗口。保持维护窗口独占，暂停其他管理员操作并关闭失败目录内的终端、编辑器和文件查看器。执行位置不能在失败目录内。以下各行分开执行。把尖括号替换为经独立确认的实际值。
+
+### 第一步，只读清点
+
+~~~powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Program Files\RHospitalMigration\protected-migration.ps1' -Action ListFailed -UserSid '<运行用户SID>'
+~~~
+
+只读结果从标准输出返回。若需要保留，使用终端的安全记录功能，将完整 JSON 保存在受保护的独立审查位置，不得写入任一安装根。清单含路径、身份和权限信息，应限制读取。工具不在失败根执行 Git，不启动宿主，不写锁或迁移记录。检查退出码 0、count 为 1739，检查 facts、files 和 approval，不能自动把输出传给下一步。
+
+* 旧根必须仍为 5362f22c34a8 分离树、LocalSystem 宿主 PID 6204、唯一服务和监听进程链。要求空闲、没有锁、屏障、活动绑定或未决状态。旧安装和证据指纹也纳入审查。
+* 只接受 C:\Program Files\RHospitalPublisher。核对祖先及每一项的文件身份、ACL 和原始内容摘要。三棵树的固定检出清单分别对应 504、504、503 个跟踪文件。检查 .git 布局、HEAD、工作树双向指针及仅含首装和归档两行的 info/exclude。拒绝额外对象、链接、复制出的状态文件、绑定、锁、屏障或 migration.json 等阶段记录。
+* .service 下只能有空 evidence 和 releases。运行目录仅 896575e3cd72 和 5362f22c34a8，两处 .service 各只有 17920 字节的 RHospitalReleaseConsoleService.build.exe 与空 release-console.log。核对宿主摘要、清单和当次失败记录。独立审批人核准本次 approval 后才可继续。它与正常 Preflight 的 fingerprint 分开使用。
+
+### 第二步，仅在另获批准后隔离
+
+~~~powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Program Files\RHospitalMigration\protected-migration.ps1' -Action IsolateFailed -UserSid '<运行用户SID>' -FailureApproval '<独立核准的64位小写approval>'
+~~~
+
+此步有写入。工具两次复核清单、旧服务和批准摘要。保持父目录句柄，最后释放妨碍改名的后代及原根句柄，以不跟随链接的改名句柄复验根身份。只允许在同一父目录、同一卷中无覆盖改名为 C:\Program Files\RHospitalPublisher.failed-5da4273d。成功返回 ISOLATED 及目标身份。不删除、合并、修复或复制目录，不修改旧根或 SCM。
+
+隔离目录完整保留作审计。其 .git 工作树指针仍记录原位置，禁止在封存目录运行 Git、启动宿主或复用其中内容。若退出非零、目录被占用、目标存在或未收到 ISOLATED，先只读核对两个位置和文件身份，维持旧服务，停止后转人工复核。禁止手工覆盖、改回、清理、自动重试或继续准备。封存目录不得作为回退源。
+
+### 第三步，隔离成功后重新预检
+
+~~~powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Program Files\RHospitalMigration\protected-migration.ps1' -Action Preflight
+~~~
+
+确认新根空缺和旧服务正常，重新核准输出后才能按下文单独 Prepare。禁止复用本次隔离摘要。新复制流程先核对全部源路径、父目录、大小写冲突、目的地及文件摘要，再以逐级父先子后的顺序创建新目录并独占新建文件。遇到重名或缺失父目录立即停止。
+
 ## 分阶段执行
 
 两个角色均在各自可信控制台设置下列变量。每次调用使用独立进程，退出码非零立即停止。默认 Preflight 由已有管理员窗口执行，仅检查和打印，不创建目录、锁、回执或更改服务。
@@ -164,4 +198,4 @@ e28033497cfb
 node --test test/protectedMigration.test.js
 ~~~
 
-Windows 夹具在新临时目录生成 84 个空 Print Name 的真实 Junction，调用工具的原生句柄读取和复核代码。成功输出应含 links=4 junctions=84 native=True，四个文件链接使用替身。Linux 使用合成重解析原始字节、模拟身份和四个实际文件符号链接，输出 native=False。反例包含错误标签、长度、偏移、尾部、越界、回环、跳过、错名及身份变化。运行失败时保留报错，禁止提权重试。夹具不调用工具入口、真实 SCM、克隆、迁移或 ACL 写入，不能证明现场权限、真实进程和服务切换成功。
+Windows 夹具在新临时目录生成 84 个空 Print Name 的真实 Junction，调用工具的原生句柄读取和复核代码。成功输出应含 links=4 junctions=84 gitPair=2 orderedCopy=1 quarantine=1 native=True，四个文件链接使用替身。Linux 使用合成重解析原始字节、模拟身份和四个实际文件符号链接，输出 native=False。复制夹具直接调用生产复制函数，使用子项在前的嵌套目录。隔离夹具模拟审批和同父改名，不执行现场入口或原生隔离改名。反例包含路径碰撞、清单漂移、目标占用、错误标签、长度、偏移、尾部、越界、回环、跳过、错名及身份变化。运行失败时保留报错，禁止提权重试。夹具不调用工具入口、真实 SCM、克隆、迁移或 ACL 写入，不能证明现场权限、真实进程和服务切换成功。
