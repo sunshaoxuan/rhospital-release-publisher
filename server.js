@@ -67,6 +67,8 @@ const {recoveryContext,recoveryDiff}=require('./src/releasePublisherCore');
 let recoveryProgress='';
 const projectRoot = defaultProjectRoot();
 const publisherRepositoryRoot = __dirname;
+const runtime=require('./src/protectedRuntime');
+const protectedMode=runtime.protectedRoot(__dirname);
 const readOutcomeStatus=createOutcomeReader(publisherRepositoryRoot);
 const publisherRuntimeVersion = capturePublisherRuntimeVersion(publisherRepositoryRoot);
 const publicRoot = path.join(__dirname, 'public');
@@ -95,6 +97,14 @@ function boundInstallEnvironment() {
     throw Error('正式首装绑定仅限受管 8787 分离版本');
   return adminRelease.installEnvironment(process.env,serviceDir,installPin);
 }
+if(protectedMode){
+  const service=path.dirname(publisherOperationLock);
+  if(port!==8787 || bindAddress!=='192.168.20.218' || projectRoot!==String.raw`C:\workspace\hospital-backend` ||
+    __dirname!==path.join(service,'releases',publisherRuntimeVersion.commit.slice(0,12)) ||
+    installPin!==undefined || ['ADMIN_PREVIEW','ADMIN_AUTHORIZATION','HISTORY_FILE','JOBS_FILE'].some(k=>process.env['RELEASE_PUBLISHER_'+k]!==undefined) ||
+    Boolean(fs.lstatSync(path.join(service,'admin-v2-8787.json'),{throwIfNoEntry:false}))!==(independentFile!==undefined))
+    throw Error('受保护运行身份或旧授权环境冲突，请核查 RELEASE_PUBLISHER_ADMIN_AUTHORIZATION');
+}
 const installEnv = boundInstallEnvironment();
 const independentAdmin=require('./src/adminSourceV2');
 function boundIndependentEnvironment(){
@@ -111,6 +121,13 @@ function boundIndependentEnvironment(){
   catch{throw Error('独立后台绑定、授权或信任文件无效');}
 }
 const independentEnv=boundIndependentEnvironment();
+const executionApproval=protectedMode?runtime.approval(path.dirname(publisherOperationLock),publisherRuntimeVersion.commit):null;
+if(protectedMode && independentEnv)runtime.current(__dirname);
+function requireExecution(body){
+  if(!protectedMode)return;
+  if(!executionApproval)throw Object.assign(Error('仅允许计划，缺少独立执行审批'),{statusCode:403});
+  executionApproval(body.planDigest);
+}
 function independentRequest(body){
   return independentAdmin.selected(body,independentEnv || process.env);
 }
@@ -152,7 +169,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {...getPublisherVersionStatus(
         publisherRepositoryRoot,
         publisherRuntimeVersion
-      ), releasePlugin:{apiVersion:pluginApiVersion,contextVersion:pluginContextVersion,capabilities:pluginCapabilities},publisherUpdateProtocol: 1});
+      ), ...(protectedMode?{protectedRuntime:1,adminBinding:executionApproval?'execute':independentEnv?'plan':'none'}:{}), releasePlugin:{apiVersion:pluginApiVersion,contextVersion:pluginContextVersion,capabilities:pluginCapabilities},publisherUpdateProtocol: 1});
     }
     if (pathname === '/api/config' && req.method === 'GET') {
       const releaseTarget = validateReleaseTarget(requestUrl.searchParams.get('releaseTarget') || 'game');
@@ -290,11 +307,12 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/changes' && req.method === 'POST') {
       const body = await readBody(req);
       assertPublisherActionReady();
+      if(protectedMode && independentRequest(body))throw Error('独立后台仅接受本机计划入口');
       return sendJson(res, 200, analyzeReleaseChanges(projectRoot, body, requestEnvironment(body)));
     }
     if (pathname === '/api/plan' && req.method === 'POST') {
       const body = await readBody(req);
-      independentRequest(body);
+      if(independentRequest(body) && protectedMode){runtime.localPlan(req);assertReadOnlyIdle();}
       if (Object.hasOwn(body,'adminReadOnlyPreview')) {
         assertPublisherActionReady({readOnly:true});
         if (requestUrl.search) throw Error('后台只读预览只提供完整响应');
@@ -319,6 +337,7 @@ const server = http.createServer(async (req, res) => {
       assertPublisherActionReady();
       if(independentRequest(body)){
         if(req.url!=='/api/execute')throw Error('独立后台仅接受完整执行入口');
+        requireExecution(body);
         independentAdmin.caller(req,body,independentEnv);
       }
       if (installEnv && body.adminFirstInstall===true) {
@@ -411,6 +430,7 @@ function hasActivePublisherJobs() {
 
 function assertPublisherActionReady({readOnly=false}={}) {
   assertNoPublisherUpdate(publisherOperationLock);
+  if(protectedMode)runtime.assertIdle(runtime.current(__dirname).file);
   if (publisherRestartPending) {
     const error = new Error('发布器正在等待受控重启，发布计划和执行已锁定，请稍后重试。');
     error.code = 'PUBLISHER_RESTART_PENDING';
@@ -501,7 +521,7 @@ function adminConfig(config) {
   const trust=independentAdmin.trustFor(independentEnv);
   const last = trust?.active && !require('./src/adminHandover').preserved(history) ? independentAdmin.prior(history,trust.p.sourceId,trust) : adminRelease.latest(history,null,trust);
   if(independentEnv)return {releaseTarget:'admin',adminProtocol:independentAdmin.protocol,
-    appTag:last?.appTag||'',lastAdminCommit:last?.releaseCommit||'',adminAuthorizationConfigured:true};
+    appTag:last?.appTag||'',lastAdminCommit:last?.releaseCommit||'',adminAuthorizationConfigured:!protectedMode || Boolean(executionApproval)};
   const appTag = last?.appTag || '';
   return {...config,appTag,imageTag:last?.imageTag || '',suggestedTag:proposeNextTag(appTag),
     lastAdminCommit:last?.releaseCommit || '',adminAuthorizationConfigured:Boolean(process.env.RELEASE_PUBLISHER_ADMIN_AUTHORIZATION)};
@@ -614,6 +634,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
   try {
     if(Object.hasOwn(body,'adminProtocol')){
       independentRequest(body);
+      requireExecution(body);
       checkout=require('./src/releaseWorktree').isolatedGit;
       sourceRoot=independentAdmin.source(independentEnv);
       createPlan(sourceRoot,body,independentEnv,'request');
@@ -642,6 +663,7 @@ async function runExecutionJobInIsolatedWorktree(job, body, controller, createdA
     const result = await executePlan(executionRoot, body, checkout || body.adminFirstInstall ? requestEnvironment(body) : process.env, {
       jobId:job.id,publisherRoot:publisherRepositoryRoot,
       checkOwner(){
+        if(checkout)requireExecution(body);
         const owner=JSON.parse(fs.readFileSync(path.join(publisherOperationLock,'owner.json'),'utf8'));
         if(owner.token!==lease.owner.token || owner.kind!=='job' || owner.pid!==process.pid)throw Error('后台任务锁漂移');
       },

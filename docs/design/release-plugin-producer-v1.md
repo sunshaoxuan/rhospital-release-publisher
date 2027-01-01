@@ -363,3 +363,11 @@ topology 使用前述八项或显式 admin-install/v2 完整证据结构，预�
 执行声明 database 与影响评估 databaseImpact 均须为 none，插件 migrations 为空。不得连接数据库或将游戏、API 可用性作为前置条件。保留本站的健康检查、目标隔离、备份、账本和部署身份门禁。驱动在 admin-preflight、admin-deploy 分别核实并返回与授权完全相等的 topology。admin-release/v2 留存 database 为 none 及两次拓扑回执，后续选取基线时检查历史中的正式 v2 成功记录，包含已审交接边界。旧拓扑的既有回执不要求补写新字段。更改授权需重新固定原始摘要，交接须重新审批，禁止修改已有签名或历史。
 
 [交接示例](admin-handover.example.json)的 authorization.topology 和 binding 展示此格式。示例为无效离线占位材料，binding 单独存放，禁止把整份示例作为授权。
+
+### 受保护 8787 的独立后台协议
+
+固定安装 C:\Program Files\RHospitalPublisher。GET /api/version 增加 protectedRuntime 数字 1 和 adminBinding 枚举 none、plan、execute。该值仅表示已装载的材料，不能代替实时复核。无字段的版本不支持本流程。原非保护布局继续使用原协议。
+
+计划仅允许本机直接 POST http://192.168.20.218:8787/api/plan，Host 与端口一致，Content-Type 为 application/json，不带查询串、浏览器来源、代理头或执行证明。正文恰好六项。releaseTarget 为 admin，adminProtocol 为 admin-execution/v2，gitCommit 为核准的独立源完整 master 提交，appTag 为授权 tag，dryRun 为 false，includeStackDeploy 为 true。后两项描述正式候选，计划请求不会启动驱动。禁止通过 changes 或摘要视图代办。响应核对协议、目标、提交、标签、config.sourceId、config.tree、影响评估、步骤及 64 位小写十六进制 planDigest。任何漂移停止。仅计划的调用者不需要持有授权原文。
+
+固定 .service/admin-v2-8787.json 保持原四字段，authorizationFile、authorizationSha256、trustFile、trustSha256。两份独立外部文件以原始字节核对，不可来自应用或安装目录。此绑定只开计划。执行仍要求既有本机调用、原始授权证明、完整计划复算、操作锁、交接签名和部署实证。受保护模式另须独立核准的 .service/admin-execute-8787.json。只接受按 protocol、commit、bindingSha256、planDigest、expiresAt 顺序的紧凑 UTF-8 JSON，无 BOM 和尾换行。protocol 固定 admin-execute/v1，commit 为运行发布器完整提交，bindingSha256 为四项绑定文件原字节 SHA256，expiresAt 为含毫秒的 UTC ISO 时间。执行请求仅在六项上增加 planDigest。工具不签发任何材料。执行审批失效、缺失或不匹配均不可执行。安装及维护边界见[运行手册](../protected-runtime.md)。

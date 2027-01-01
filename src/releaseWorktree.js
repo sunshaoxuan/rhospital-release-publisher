@@ -10,6 +10,7 @@ function runGit(command, args, options) {
   });
 }
 
+const runtime=require('./protectedRuntime');
 const JOB_ID_PATTERN = /^[0-9]+-[0-9a-f]+$/;
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 
@@ -23,16 +24,16 @@ function isolatedGit(command,args,options) {
 async function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, gitRunner = runGit) {
   const safeJobId = validateJobId(jobId);
   const safeCommit = validateCommit(commit);
-  const worktreeParent = path.resolve(publisherRoot, '.release-worktrees');
+  const worktreeParent = runtime.worktrees(publisherRoot);
   const worktreePath = path.resolve(worktreeParent, safeJobId);
   if (!worktreePath.startsWith(`${worktreeParent}${path.sep}`)) {
     throw new Error('发布工作树路径越界');
   }
-  if (fs.existsSync(worktreePath)) {
+  if (fs.lstatSync(worktreePath,{throwIfNoEntry:false})) {
     throw new Error(`发布工作树已存在: ${worktreePath}`);
   }
 
-  fs.mkdirSync(worktreeParent, {recursive: true});
+  if(!runtime.protectedRoot(publisherRoot))fs.mkdirSync(worktreeParent, {recursive: true});
   if(gitRunner===isolatedGit && (fs.realpathSync(worktreeParent)!==worktreeParent ||
       fs.lstatSync(worktreePath,{throwIfNoEntry:false})))throw Error('独立工作树目录或占用异常');
   const result = await gitRunner('git', ['worktree', 'add', '--detach', worktreePath, safeCommit], {
@@ -49,12 +50,14 @@ async function createReleaseWorktree(sourceRoot, publisherRoot, jobId, commit, g
 
 async function removeReleaseWorktree(sourceRoot, publisherRoot, jobId, gitRunner = runGit) {
   const safeJobId = validateJobId(jobId);
-  const worktreeParent = path.resolve(publisherRoot, '.release-worktrees');
+  const worktreeParent = runtime.worktrees(publisherRoot);
   const worktreePath = path.resolve(worktreeParent, safeJobId);
   if (!worktreePath.startsWith(`${worktreeParent}${path.sep}`)) {
     throw new Error('发布工作树路径越界');
   }
-  if (!fs.existsSync(worktreePath)) {
+  const entry=fs.lstatSync(worktreePath,{throwIfNoEntry:false});
+  if(entry && (!entry.isDirectory() || fs.realpathSync(worktreePath)!==worktreePath))throw Error('工作树身份漂移');
+  if (!entry) {
     return {removed: false, path: worktreePath};
   }
 

@@ -94,7 +94,7 @@ function accept(args) {
   const lease = acquireOperationLock(lock,'update');
   try {
     const installation = path.dirname(dir);
-    const history = () => uniquePending(JSON.parse(regular(path.join(installation,'.release-history.json'))));
+    const history = () => uniquePending(JSON.parse(regular(require('./protectedRuntime').history(installation,{}))));
     const h = history();
     bind(h,values);
     const legacy = path.join(dir,'recovery-v1');
