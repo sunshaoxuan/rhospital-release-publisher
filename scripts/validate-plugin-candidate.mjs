@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const {validatePluginCandidate,resolvePluginContextFile}=require('../src/releasePluginCandidate');
-const fields=new Map([['repository-root','repositoryRoot'],['phase','phase'],['baseline','baseline'],['commit','commit'],['remote','remote'],
+const fields=new Map([['git-branch','gitBranch'],['game-boundary','gameBoundary'],['game-source-digest','gameSourceDigest'],['repository-root','repositoryRoot'],['phase','phase'],['baseline','baseline'],['commit','commit'],['remote','remote'],
   ['target','target'],['manifest','manifestPath'],['workspace','workspaceRoot'],['receipts','receiptsDirectory'],
   ['dependencies-root','dependencyRoot'],['artifact-root','artifactRoot'],['context-file','contextFile']]);
 try {

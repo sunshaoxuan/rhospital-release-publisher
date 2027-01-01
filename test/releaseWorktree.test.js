@@ -290,3 +290,38 @@ test('tool callability admits Node and rejects an invalid Python tool before bus
   assert.equal(fs.readdirSync(f.options.receiptsDirectory).filter(file=>file.endsWith('.json')).length,records);
  }finally{f.close();}
 });
+
+test('game source receipts require the same remote, branch, candidate and execution boundary',async()=>{
+  const f=pluginFixture();
+  try{
+    const {validatePluginCandidate,pinnedGameSource}=require('../src/releasePluginCandidate');
+    const {hash}=require('../src/changeValidationReceipts');
+    f.plugin.target='game';
+    f.commit();
+    const baseline=f.candidate();
+    fs.writeFileSync(path.join(f.repo,'value.txt'),'new candidate');
+    f.commit();
+    const commit=f.candidate();
+    runGit(f.repo,['remote','add','origin',f.repo]);
+    runGit(f.repo,['branch','codex/a']);
+    runGit(f.repo,['branch','codex/b']);
+    runGit(f.repo,['checkout','--detach',commit]);
+    const options=(gitBranch,gameBoundary='before-production')=>({
+      phase:'release-source',target:'game',manifestPath:'release/publisher/fixture.json',
+      baseline,commit,environment:{},workspaceRoot:f.root,receiptsDirectory:f.options.receiptsDirectory,
+      gitBranch,gameBoundary,gameSourceDigest:hash({...pinnedGameSource(f.repo,gitBranch,commit,gameBoundary),baseline})
+    });
+    const first=options('origin/codex/a');
+    const result=await validatePluginCandidate(f.repo,first);
+    assert.equal(result.counts.executed,1);
+    assert.equal(result.gameSourceDigest,first.gameSourceDigest);
+    assert.equal(result.candidateCommit,commit);
+    const reuse=opts=>validatePluginCandidate(f.repo,{...opts,requireReceipts:true});
+    assert.equal((await reuse(first)).counts.reused,1);
+    await assert.rejects(reuse(options('origin/codex/b')),/MISSING_PLUGIN_RECEIPT/);
+    await assert.rejects(reuse(options('origin/codex/a','production')),/MISSING_PLUGIN_RECEIPT/);
+    await assert.rejects(reuse({...first,gameSourceDigest:undefined}),/PINNED_GAME_SOURCE_CHANGED/);
+    runGit(f.repo,['checkout','master']);
+    await assert.rejects(reuse(first),/PINNED_GAME_CHECKOUT_CHANGED/);
+  }finally{f.close();}
+});

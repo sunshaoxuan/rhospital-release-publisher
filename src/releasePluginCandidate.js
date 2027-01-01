@@ -21,6 +21,30 @@ function resolvePluginContextFile(repositoryRoot,explicit='',environment={}) {
   return resolved[0]||'';
 }
 
+// Resolve the exact remote head independently of local tracking refs.
+function pinnedGameSource(root,gitBranch,gitCommit,boundary,read=(...args)=>text(root,...args)) {
+  const ref=typeof gitBranch==='string' && gitBranch.startsWith('origin/') && gitBranch.slice(7);
+  if(!['before-production','production'].includes(boundary) || !ref || ref==='master' || ref==='HEAD' || ref.startsWith('refs/') || gitBranch.length>128 ||
+    !/^[A-Za-z0-9_][A-Za-z0-9_./@-]*$/.test(ref) || ref.includes('..') || ref.endsWith('.') ||
+    ref.split('/').some(part=>!part || part.startsWith('.') || part.endsWith('.lock')) ||
+    typeof gitCommit!=='string' || !/^[a-f0-9]{40}$/.test(gitCommit))
+    throw Error('游戏非 master 仅接受 origin/分支和完整 40 位提交，须显式指定 before-production 或 production');
+  const full='refs/heads/'+ref;
+  const url=read('remote','get-url','--all','origin');
+  if(!url || /[\r\n]/.test(url) || read('ls-remote','--exit-code','--refs','origin',full)!==gitCommit+'\t'+full)
+    throw Error('游戏远端分支头缺失、不唯一或提交漂移');
+  const candidateTree=read('rev-parse','--verify',gitCommit+'^{tree}');
+  if(!/^[a-f0-9]{40}$/.test(candidateTree) || read('rev-parse','--verify',gitCommit+'^{commit}')!==gitCommit)
+    throw Error('游戏候选提交或树不可用');
+  return {gitBranch,gitCommit,candidateTree,originSha256:hash(url),boundary};
+}
+
+function checkPinnedCheckout(root,source){
+  if(text(root,'rev-parse','--abbrev-ref','HEAD')!=='HEAD' || text(root,'rev-parse','HEAD')!==source.gitCommit ||
+     text(root,'write-tree')!==source.candidateTree || text(root,'diff','--no-ext-diff','--name-only','HEAD','--') || path.relative(root,text(root,'rev-parse','--show-toplevel')))
+    fail('PINNED_GAME_CHECKOUT_CHANGED');
+}
+
 function candidateIdentity(repositoryRoot,{phase,baseline,commit,remote}={}) {
   if(!['commit','source','push','remote','release-source'].includes(phase))fail('UNKNOWN_CANDIDATE_PHASE');
   const head=text(repositoryRoot,'rev-parse','HEAD'),tree=text(repositoryRoot,'write-tree');
@@ -84,6 +108,23 @@ process.stdout.write(JSON.stringify({status:result.status,signal:result.signal,e
 async function executePluginCandidate(repositoryRoot,options={}) {
   const {target,manifestPath,phase='source',signal,write=()=>{},environment,contextOptions={},requireReceipts=['push','remote'].includes(phase)}=options;
   const identity=candidateIdentity(repositoryRoot,{...options,phase});
+  let gameSource;
+  function verifySource(){
+    if(options.gitBranch===undefined && options.gameSourceDigest===undefined && options.gameBoundary===undefined)return;
+    if(target!=='game' || phase!=='release-source' || options.commit!==identity.commit)fail('INVALID_GAME_SOURCE_SCOPE');
+    const live=pinnedGameSource(repositoryRoot,options.gitBranch,identity.commit,options.gameBoundary);
+    checkPinnedCheckout(repositoryRoot,live);
+    if(hash({...live,baseline:identity.baseline})!==options.gameSourceDigest)fail('PINNED_GAME_SOURCE_CHANGED');
+    gameSource=live;
+  }
+  verifySource();
+  // Namespace both document and unit receipts by the same immutable origin, ref, tree and baseline.
+  function storeFactory(dir){
+    const store=receiptStore(dir);
+    if(!gameSource)return store;
+    const bound=id=>({...id,gameSourceDigest:options.gameSourceDigest});
+    return {read:id=>store.read(bound(id)),write:(id,result)=>store.write(bound(id),result)};
+  }
   let firstUnits;
   if (target === 'admin') {
     const scope = require('./adminRelease').candidatePaths(repositoryRoot,identity.commit,identity.baseline,manifestPath);
@@ -113,7 +154,7 @@ async function executePluginCandidate(repositoryRoot,options={}) {
       const documentIdentity={schema:'plugin-documents/v1',target,files:Object.fromEntries(plan.documents.map(file=>[file,plan.inputDigests[file]||'absent'])),
         baseline:Object.fromEntries(plan.documents.map(file=>[file,hash(baseFile(file))])),
         executor:hash(fs.readFileSync(path.join(__dirname,'releasePluginDocuments.js'),'utf8').replace(/\r\n/g,'\n'))};
-      const store=receiptStore(receiptsDirectory),prior=store.read(documentIdentity);
+      const store=storeFactory(receiptsDirectory),prior=store.read(documentIdentity);
       if(prior?.protocol==='documents/v1')documents={files:plan.documents.length,executed:0,reused:1};
       else {
         if(requireReceipts)fail('MISSING_DOCUMENT_RECEIPT');
@@ -123,12 +164,13 @@ async function executePluginCandidate(repositoryRoot,options={}) {
       }
     }};
     const result=await executeReleasePlugin(plan,context,{boundary:'before-production',stage:phase==='release-source'?'formal':'precheck',
-      receiptsDirectory,requireReceipts,signal,write,beforeExecute});
+      receiptsDirectory,requireReceipts,signal,write,beforeExecute,storeFactory});
+    verifySource();
     if(identity.staged&&(text(repositoryRoot,'rev-parse','HEAD')!==identity.head||text(repositoryRoot,'write-tree')!==identity.tree))fail('STAGED_CANDIDATE_CHANGED');
-    return {...result,state:'PASS',protocol:'release-candidate-validation/v1',scope:'before-production',prefixState:result.state,
+    return {...result,...(gameSource?{gameSource,gameSourceDigest:options.gameSourceDigest}:{}),state:'PASS',protocol:'release-candidate-validation/v1',scope:'before-production',prefixState:result.state,
       pluginId:plan.pluginId,target:plan.target,migrationDeclarations:plan.migrations,
       selectedKeys:[...plan.units.map(unit=>unit.id),...(plan.documents.length?['core.documents']:[])],
       documents,changedPaths:identity.changedPaths,baseline:identity.baseline,candidateTree:text(repositoryRoot,'rev-parse',identity.commit+'^{tree}')};
   } finally {plan?.close();fs.rmSync(workspace,{recursive:true,force:true});}
 }
-module.exports={candidateIdentity,executePluginCandidate,validatePluginCandidate:executePluginCandidate,resolvePluginContextFile,admitPluginTools};
+module.exports={pinnedGameSource,checkPinnedCheckout,candidateIdentity,executePluginCandidate,validatePluginCandidate:executePluginCandidate,resolvePluginContextFile,admitPluginTools};

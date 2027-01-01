@@ -3,7 +3,7 @@ const protectedRuntime=require('./protectedRuntime');
 const independentAdmin = require('./adminSourceV2');
 const adminRelease = require('./adminRelease');
 const {validatePlugin, isEnvironmentOperationId} = require('./releasePlugin');
-const {resolvePluginContextFile} = require('./releasePluginCandidate');
+const {resolvePluginContextFile,pinnedGameSource,checkPinnedCheckout} = require('./releasePluginCandidate');
 const {createPlanSourceReader} = require('./releasePlanSources');
 const {withApplicationPolicy,applicationPolicy,applicationPolicyText,applicationPolicyIdentity,applicationPolicyRoot}=require('./applicationReleasePolicy');
 const {selectedRuntimeChecks,runtimeCheckCommands}=require('./applicationRuntimeChecks');
@@ -179,7 +179,7 @@ function pluginMetadataForPlan(source,target,required) {
   if(plugin.target!==target)throw new Error('Release plugin target mismatch');
   return plugin;
 }
-function pluginCandidateCommand(projectRoot,target,baseline,env) {
+function pluginCandidateCommand(projectRoot,target,baseline,env,analysis) {
   const contextFile=resolvePluginContextFile(projectRoot,'',env);
   let node=process.execPath;
   if(contextFile){
@@ -191,6 +191,8 @@ function pluginCandidateCommand(projectRoot,target,baseline,env) {
   return ['&',shellToken(node),shellToken(path.resolve(__dirname,'../scripts/validate-plugin-candidate.mjs')),
     '--repository-root',shellToken(path.resolve(projectRoot)),'--phase','release-source','--baseline',shellToken(baseline),
     '--target',target,'--manifest',shellToken('release/publisher/'+target+'.json'),
+    ...(analysis?.gameSource?['--commit',analysis.targetCommit,'--git-branch',shellToken(analysis.gitBranch),
+      '--game-boundary',analysis.gameSource.boundary,'--game-source-digest',analysis.gameSourceDigest]:[]),
     ...(contextFile?['--context-file',shellToken(contextFile)]:[])].join(' ');
 }
 function pluginPrefixReport(output,target,plan) {
@@ -200,6 +202,11 @@ function pluginPrefixReport(output,target,plan) {
     ||report.productionActions!==0||!Array.isArray(report.selectedKeys)||!report.counts
     ||Object.keys(report.counts).length!==4||!Object.values(report.counts).every(value=>Number.isSafeInteger(value)&&value>=0)
     ||report.counts.executed+report.counts.reused+report.counts.pending!==report.counts.selected)throw new Error('Incomplete generic plugin prefix result');
+  if(plan.gameSource && (report.gameSourceDigest!==plan.gameSourceDigest ||
+    !report.gameSource || adminHash(report.gameSource)!==adminHash(plan.gameSource) || report.candidateCommit!==plan.gitCommit ||
+    report.candidateTree!==plan.gameSource.candidateTree || report.baseline!==plan.config.execution.baseline.commit ||
+    report.boundary!=='before-production' || report.stoppedBeforeProduction!==true))
+    throw Error('游戏 Source 回执来源或生产边界不匹配');
   const expected=(plan.config.databaseMigrations||[]).map(migration=>migration.filePath).sort();
   if(JSON.stringify((report.migrationDeclarations||[]).slice().sort())!==JSON.stringify(expected))throw new Error('Plugin migration declarations differ from actual release diff');
   const pluginIds=new Set(plan.config.pluginProtocol?.unitIds||[]);
@@ -479,6 +486,8 @@ function createPlan(projectRoot, request, env = process.env, phase='preview') {
     throw Error('正式执行请指定预览中的完整 master 提交');
   const changeAnalysis = analyzeReleaseChanges(projectRoot, request, env);
   if (!changeAnalysis.targets.game.baselineCommit) throw Error('没有与游戏 master 资材匹配的成功基线，禁止推测生产版本');
+  if(changeAnalysis.gameSource && phase==='request' && request.gameSourceDigest!==changeAnalysis.gameSourceDigest)
+    throw Error('游戏分支执行缺少计划来源摘要或来源漂移');
   const execution = changeAnalysis.gameExecution;
   gameExecution.assertAdmission(execution, changeAnalysis);
   const pinned = {...request, gitBranch: changeAnalysis.gitBranch, gitCommit: changeAnalysis.targetCommit, changeAnalysis};
@@ -488,7 +497,8 @@ function createPlan(projectRoot, request, env = process.env, phase='preview') {
   return plan;
 }
 function createBoundPlan(projectRoot, request, env = process.env, execution) {
-  if(request.boundary!==undefined&&request.boundary!=='before-production')throw new Error('Unsupported execution boundary');
+  if(request.boundary!==undefined&&request.boundary!=='before-production' &&
+    !(execution && request.boundary==='production' && request.changeAnalysis?.gameSource?.boundary==='production'))throw new Error('Unsupported execution boundary');
   assertNoReleaseTargetOverrides(request);
   if (validateReleaseTarget(request.releaseTarget || 'game') === 'forum') {
     return createForumPlan(projectRoot, request, env);
@@ -647,7 +657,7 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
       key: 'git-fetch',
       title: '获取远端代码',
       summary: '从 origin 拉取远端引用，供最新发布或指定 ref 发布使用',
-      command: 'git fetch --prune origin',
+      command: request.changeAnalysis?.gameSource ? 'git fetch --no-tags origin '+shellToken('refs/heads/'+gitBranch.slice(7)) : 'git fetch --prune origin',
       validation: 'git fetch 必须成功，远端引用必须可解析',
       actionType: 'local-code',
       executable: true
@@ -656,7 +666,7 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
       key: 'git-update',
       title: gitUpdate.title,
       summary: gitUpdate.summary,
-      command: gitUpdate.command,
+      command: request.changeAnalysis?.gameSource ? 'git checkout --detach '+shellToken(gitCommit) : gitUpdate.command,
       validation: gitUpdate.validation,
       actionType: 'local-code',
       executable: true
@@ -693,7 +703,7 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
       key: 'validate-game-source-impact',
       title: '验证本次源码影响范围',
       summary: '使用应用提交中的插件清单、显式上下文与原生候选门禁同一执行器；按拥有输入复用真实证据',
-      command: pluginCandidateCommand(projectRoot,'game',request.changeAnalysis?.targets?.game?.baselineCommit||'',env),
+      command: pluginCandidateCommand(projectRoot,'game',request.changeAnalysis?.targets?.game?.baselineCommit||'',env,request.changeAnalysis),
       validation: '必须返回 release-candidate-validation/v1 的生产操作前范围 PASS、真实检查计数和迁移声明；不接受独立旧预检标记',
       actionType: 'local-check', executable: true, timeoutSeconds: 1800
     }),
@@ -1333,6 +1343,8 @@ function createBoundPlan(projectRoot, request, env = process.env, execution) {
     imageTag,
     gitBranch,
     gitCommit,
+    ...(request.changeAnalysis?.gameSource?{boundary:request.changeAnalysis.gameSource.boundary,gameSource:request.changeAnalysis.gameSource,
+      gameSourceDigest:request.changeAnalysis.gameSourceDigest}:{}),
     changeAnalysis: request.changeAnalysis || null,
     includeStackDeploy,
     dryRun,
@@ -1939,11 +1951,26 @@ async function diagnoseHistoryEntry(projectRoot, id, env = process.env, options 
   return diagnostics;
 }
 
+function verifyGameWorktree(root,plan,options,remote){
+  const {jobId,publisherRoot,sourceProjectRoot,checkOwner}=options;
+  if(typeof jobId!=='string' || !/^[0-9]+-[a-f0-9]+$/.test(jobId) || !publisherRoot || !sourceProjectRoot ||
+     root!==path.join(protectedRuntime.worktrees(publisherRoot),jobId) || fs.realpathSync(root)!==root ||
+     typeof checkOwner!=='function')throw Error('游戏分支仅允许受管隔离工作树');
+  checkOwner();
+  const common=dir=>fs.realpathSync(runGit(dir,['rev-parse','--path-format=absolute','--git-common-dir']).trim());
+  if(common(root)!==common(sourceProjectRoot))throw Error('游戏工作树来源仓库漂移');
+  checkPinnedCheckout(root,plan.gameSource);
+  if(remote && adminHash(pinnedGameSource(root,plan.gitBranch,plan.gitCommit,plan.boundary))!==adminHash(plan.gameSource))
+    throw Error('游戏执行来源漂移');
+}
+
 async function executePlanSteps(projectRoot, request, env = process.env, options = {}) {
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
   const signal = options.signal;
   const runCommand = typeof options.runCommand === 'function' ? options.runCommand : runPowerShell;
   const plan = createPlan(projectRoot, request, env,'request');
+  const pinned=plan.gameSource;
+  if(pinned)verifyGameWorktree(projectRoot,plan,options,true);
   let runtimePlan = plan;
   const logs = [];
   const completedStepKeys = [];
@@ -2050,10 +2077,18 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
         continue;
       }
       assertNotCancelled();
-      if(request.boundary==='before-production'&&step.productionAction){
+      if(pinned){
+        currentStepKey=step.key;
+        const remote=(step.productionAction && pinned.boundary==='before-production') || ['git-update','capture-release-commit','validate-game-source-impact'].includes(step.key);
+        verifyGameWorktree(projectRoot,plan,options,remote);
+        if(step.productionAction && (!runtimePlan.config.pluginValidation || !checkedBaseline(readReleaseHistoryAll(projectRoot,env),execution)))
+          throw Error('生产前缺少游戏来源回执或基线');
+      }
+      if((pinned?.boundary ?? request.boundary)==='before-production'&&step.productionAction){
         logs.push('[BEFORE_PRODUCTION] stopped before '+step.key);
         return {status:'BEFORE_PRODUCTION_PASS',plan:markStepStatus(runtimePlan,completedStepKeys,'','done',stepLogs,stepTiming),
-          logs,completedStepKeys,productionActions:0,stoppedBefore:step.key,pluginValidation:runtimePlan.config.pluginValidation||null};
+          logs,completedStepKeys,...(pinned?{gameSource:pinned,gameSourceDigest:plan.gameSourceDigest,boundary:plan.boundary}:{}),
+          productionActions:0,stoppedBefore:step.key,pluginValidation:runtimePlan.config.pluginValidation||null};
       }
       currentStepKey = step.key;
       startStepTimer(step.key, stepTiming);
@@ -2065,9 +2100,10 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
           pushStepLog(step.key, '[RECOVERY_BOUNDARY] 生产不可自动恢复的变更即将开始，后续中断需要恢复复核');
           updateStep(step.key, 'running');
         }
+        if(pinned && step.productionAction)verifyGameWorktree(projectRoot,plan,options,true);
         if (execution && step.productionAction && !writeStarted) {
-          if (runGit(projectRoot, ['rev-parse','HEAD']).trim() !== execution.commit
-              || remoteMaster(projectRoot) !== execution.commit) throw Error('写入前 master 或执行目录已变化，请重新预览');
+          if (!pinned && (runGit(projectRoot, ['rev-parse','HEAD']).trim() !== execution.commit
+              || remoteMaster(projectRoot) !== execution.commit)) throw Error('写入前 master 或执行目录已变化，请重新预览');
           const baseline = checkedBaseline(readReleaseHistoryAll(projectRoot,env), execution);
           if(baseline?.status==='RECOVERY_REQUIRED')recovery.admit(projectRoot,baseline,plan,plan.recoveryTicket,'write');
           else if(plan.recoveryTicket)throw Error('恢复基线已变化');
@@ -2106,7 +2142,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
           if (execution && step.key === 'capture-release-commit' && !capturedCommitOutput) capturedCommitOutput = returnedOutput || '';
           if (execution && step.key === 'capture-release-commit'
               && capturedCommitOutput.trim().split(/\s+/)[0] !== execution.commit)
-            throw Error('实际检出提交与 master 资材不一致');
+            throw Error('实际检出提交与执行资材不一致');
           if(['validate-game-source-impact','validate-forum-source'].includes(step.key))runtimePlan.config.pluginValidation=pluginPrefixReport(pluginOutput+'\n'+(returnedOutput||''),plan.releaseTarget,plan);
         } finally {
           if (capturedCommitOutput.trim()) {
@@ -2136,7 +2172,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
           cutoverCommitted = true;
           cutoverCommittedAt = new Date().toISOString();
           pushStepLog(step.key,
-            '[OBSERVING] 切换证据已确认，继续执行 master 声明的验收步骤，时间 ' + cutoverCommittedAt);
+            '[OBSERVING] 切换证据已确认，继续执行候选清单声明的验收步骤，时间 ' + cutoverCommittedAt);
         }
         completedStepKeys.push(step.key);
         const durationMs = finishStepTimer(step.key, stepTiming);
@@ -2150,6 +2186,10 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
       pushStepLog(step.key, `[DONE] ${step.title}，用时 ${formatDurationMs(durationMs)}`);
       updateStep(step.key, 'done');
     }
+    if(pinned){
+      if(pinned.boundary==='before-production' || !writeStarted)throw Error('游戏执行未到达声明的生产边界');
+      verifyGameWorktree(projectRoot,plan,options,true);
+    }
   } catch (error) {
     const failedStepKey = currentStepKey;
     finishStepTimer(failedStepKey, stepTiming);
@@ -2160,7 +2200,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
       const results = execution.results;
       const status = writeStarted ? results.afterWrite
         : error.name === 'CancellationError' ? results.cancel : results.failure;
-      logs.push('[MASTER] ' + execution.commit + ' ' + status + ' rollback=' + results.rollback);
+      logs.push((pinned?'['+plan.gitBranch+'] ':'[MASTER] ') + execution.commit + ' ' + status + ' rollback=' + results.rollback);
       return {status, plan:runtimePlan, logs, completedStepKeys, cutoverCommitted,
         cutoverCommittedAt, recoveryBoundaryEntered};
     }
@@ -2189,6 +2229,7 @@ async function executePlanSteps(projectRoot, request, env = process.env, options
   }
   return {
     status: execution ? execution.results.complete : 'EXECUTED',
+    ...(pinned?{gameSource:pinned,gameSourceDigest:plan.gameSourceDigest,boundary:plan.boundary}:{}),
     plan: markCompletedSteps(plan, completedStepKeys, 'done', stepLogs, stepTiming),
     logs,
     completedStepKeys,
@@ -2344,6 +2385,7 @@ function buildHistoryEntry(status, plan, logs, completedStepKeys) {
     forumImageModeLabel: plan.forumImageModeLabel || '',
     appTag: plan.appTag,
     imageTag: plan.imageTag,
+    ...(plan.gameSource?{gameSource:plan.gameSource,gameSourceDigest:plan.gameSourceDigest,boundary:plan.boundary}:{}),
     gitBranch: plan.gitBranch,
     gitCommit: plan.gitCommit,
     releaseCommit: plan.releaseTarget === 'admin' ? plan.gitCommit : commitEvidence.commit,
@@ -2659,14 +2701,27 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
       remoteMaster(projectRoot,gitRunner)).analysis;
   }
   const game = validateReleaseTarget(request.releaseTarget || 'game') === 'game';
-  if (game && request.gitBranch && !['master','origin/master'].includes(request.gitBranch))
-    throw Error('游戏仅接受 origin/master');
-  const gitBranch = game ? 'origin/master' : validateGitBranch(request.gitBranch || env.RELEASE_PUBLISHER_GIT_BRANCH || 'origin/master');
+  let gameSource;
+  if(game && Object.hasOwn(request,'gitBranch') && !['master','origin/master'].includes(request.gitBranch)){
+    gameSource=pinnedGameSource(projectRoot,request.gitBranch,request.gitCommit,request.boundary,
+      (...args)=>runGit(projectRoot,args,gitRunner).trimEnd());
+  }
+  if(game && !gameSource && (Object.hasOwn(request,'gameSourceDigest') || request.changeAnalysis?.gameSource || request.gameSource ||
+    (request.changeAnalysis?.gitBranch && !['master','origin/master'].includes(request.changeAnalysis.gitBranch))))
+    throw Error('游戏分支来源缺失，禁止回退 master');
+  const gitBranch = game ? gameSource?.gitBranch || 'origin/master' : validateGitBranch(request.gitBranch || env.RELEASE_PUBLISHER_GIT_BRANCH || 'origin/master');
   const gitCommit = validateGitCommit(request.gitCommit || 'latest');
-  const branchCommit = game ? remoteMaster(projectRoot, gitRunner)
+  const branchCommit = game ? gameSource?.gitCommit || remoteMaster(projectRoot, gitRunner)
     : runGit(projectRoot, ['rev-parse','--verify',gitBranch+'^{commit}'], gitRunner).trim();
   if (game && gitCommit !== 'latest' && gitCommit !== branchCommit) throw Error('游戏提交与远端 master 不一致');
   const policy = game ? gameExecution.load(projectRoot, branchCommit) : null;
+  const gameSourceDigest=gameSource && adminHash({...gameSource,baseline:policy.baseline.commit});
+  if(gameSource && ((request.gameSource && adminHash(request.gameSource)!==adminHash(gameSource)) ||
+    (request.changeAnalysis?.gameSource && adminHash(request.changeAnalysis.gameSource)!==adminHash(gameSource)) ||
+    (Object.hasOwn(request,'gameSourceDigest') && request.gameSourceDigest!==gameSourceDigest) ||
+    (request.changeAnalysis && (request.changeAnalysis.gameSourceDigest!==gameSourceDigest ||
+      request.changeAnalysis.gitBranch!==gitBranch || request.changeAnalysis.targetCommit!==gitCommit))))
+    throw Error('游戏计划来源漂移，请重新预览');
   const targetCommit = game || gitCommit === 'latest'
     ? branchCommit
     : runGit(projectRoot, ['rev-parse', '--verify', `${gitCommit}^{commit}`], gitRunner).trim();
@@ -2750,6 +2805,7 @@ function analyzeReleaseChanges(projectRoot, request = {}, env = process.env, git
   const changedTargets = ['game', 'forum'].filter(target => targets[target].changed === true);
   const analysis = {
     ...(game ? {gameExecution: policy} : {}),
+    ...(gameSource?{gameSource,gameSourceDigest}:{}),
     gitBranch,
     requestedCommit: gitCommit,
     targetCommit,
