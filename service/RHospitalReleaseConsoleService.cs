@@ -88,8 +88,7 @@ internal sealed class ReleaseConsoleService : ServiceBase
     private readonly ServiceOptions options;
     private readonly string logPath;
     private Timer ensureTimer;
-    private Process child;
-    private IntPtr childJob = IntPtr.Zero;
+    private Runner runner;
     private int ensuring;
     private int stopping;
     private DateTime lastWaitingLog = DateTime.MinValue;
@@ -109,7 +108,6 @@ internal sealed class ReleaseConsoleService : ServiceBase
     protected override void OnStart(string[] args)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(logPath));
-        childJob = NativeMethods.CreateKillOnCloseJob();
         WriteLog("service started for " + options.ExpectedUser);
         ensureTimer = new Timer(EnsureChild, null, TimeSpan.Zero, TimeSpan.FromSeconds(15));
     }
@@ -156,13 +154,10 @@ internal sealed class ReleaseConsoleService : ServiceBase
             ensureTimer.Dispose();
             ensureTimer = null;
         }
-        StopChildProcessTree();
-        if (childJob != IntPtr.Zero)
+        lock (sync)
         {
-            NativeMethods.CloseHandle(childJob);
-            childJob = IntPtr.Zero;
+            if (RetireRunner(true)) WriteLog("service stopped");
         }
-        WriteLog("service stopped");
     }
 
     private void EnsureChild(object state)
@@ -176,38 +171,41 @@ internal sealed class ReleaseConsoleService : ServiceBase
         {
             lock (sync)
             {
-                if (child != null)
+                if (IsStopping() || (runner != null && runner.Child != null && !runner.Child.HasExited))
                 {
-                    try
-                    {
-                        if (!child.HasExited)
-                        {
-                            return;
-                        }
-                    }
-                    catch (InvalidOperationException)
-                    {
-                    }
-                    child.Dispose();
-                    child = null;
+                    return;
                 }
-
-                Process started;
-                string startError;
-                if (!InteractiveProcessLauncher.TryStart(options, childJob, out started, out startError))
+                if (!RetireRunner(false) || IsStopping())
                 {
-                    if ((DateTime.UtcNow - lastWaitingLog).TotalSeconds >= 60)
-                    {
-                        WriteLog("waiting for interactive user: " + startError);
-                        lastWaitingLog = DateTime.UtcNow;
-                    }
                     return;
                 }
 
-                child = started;
-                child.EnableRaisingEvents = true;
-                child.Exited += ChildExited;
-                WriteLog("started hidden runner pid=" + child.Id);
+                // A job is session-bound. Never assign a second runner to it.
+                runner = new Runner();
+                bool watching = false;
+                try
+                {
+                    string startError;
+                    if (!InteractiveProcessLauncher.TryStart(options, runner, IsStopping, out startError))
+                    {
+                        if ((DateTime.UtcNow - lastWaitingLog).TotalSeconds >= 60)
+                        {
+                            WriteLog("waiting for interactive user: " + startError);
+                            lastWaitingLog = DateTime.UtcNow;
+                        }
+                        return;
+                    }
+                    if (IsStopping()) return;
+                    Process started = runner.Child;
+                    started.Exited += ChildExited;
+                    WriteLog("started hidden runner pid=" + started.Id + " session=" + started.SessionId);
+                    started.EnableRaisingEvents = true;
+                    watching = true;
+                }
+                finally
+                {
+                    if (!watching) RetireRunner(false);
+                }
             }
         }
         catch (Exception error)
@@ -220,29 +218,25 @@ internal sealed class ReleaseConsoleService : ServiceBase
         }
     }
 
+    private bool IsStopping()
+    {
+        return Volatile.Read(ref stopping) != 0;
+    }
+
     private void ChildExited(object sender, EventArgs args)
     {
-        Process exited = sender as Process;
-        int exitCode = -1;
-        try
-        {
-            exitCode = exited.ExitCode;
-        }
-        catch
-        {
-        }
-        WriteLog("hidden runner exited pid=" + exited.Id + " code=" + exitCode);
-
         lock (sync)
         {
-            if (ReferenceEquals(child, exited))
-            {
-                child.Dispose();
-                child = null;
-            }
+            if (runner == null || !ReferenceEquals(runner.Child, sender)) return;
+            Process exited = runner.Child;
+            int exitCode = -1;
+            try { exitCode = exited.ExitCode; }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+            WriteLog("hidden runner exited pid=" + exited.Id + " code=" + exitCode);
+            RetireRunner(false);
         }
-
-        if (Volatile.Read(ref stopping) == 0)
+        if (!IsStopping())
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -252,41 +246,25 @@ internal sealed class ReleaseConsoleService : ServiceBase
         }
     }
 
-    private void StopChildProcessTree()
+    // Called only under sync. A failed drain retains ownership and blocks replacement.
+    private bool RetireRunner(bool final)
     {
-        Process processToStop = null;
-        lock (sync)
+        if (runner == null) return true;
+        if (runner.Child != null)
         {
-            processToStop = child;
-            child = null;
+            Process previous = runner.Child;
+            runner.Child = null;
+            previous.Exited -= ChildExited;
+            previous.Dispose();
         }
-        if (processToStop == null)
+        bool drained = runner.Drain();
+        if (!drained) WriteLog("runner cleanup unconfirmed; replacement blocked");
+        if (drained || final)
         {
-            return;
+            runner.Close();
+            runner = null;
         }
-
-        try
-        {
-            if (!processToStop.HasExited)
-            {
-                ProcessStartInfo stopInfo = new ProcessStartInfo("taskkill.exe", "/pid " + processToStop.Id + " /t /f");
-                stopInfo.UseShellExecute = false;
-                stopInfo.CreateNoWindow = true;
-                stopInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                using (Process stopper = Process.Start(stopInfo))
-                {
-                    stopper.WaitForExit(10000);
-                }
-            }
-        }
-        catch (Exception error)
-        {
-            WriteLog("runner stop failed: " + error.Message);
-        }
-        finally
-        {
-            processToStop.Dispose();
-        }
+        return drained;
     }
 
     private void WriteLog(string message)
@@ -305,6 +283,46 @@ internal sealed class ReleaseConsoleService : ServiceBase
     }
 }
 
+internal sealed class Runner
+{
+    internal Process Child;
+    internal IntPtr Job;
+    internal IntPtr Unassigned;
+
+    internal bool Drain()
+    {
+        // An assignment failure leaves a suspended process outside the job.
+        if (Unassigned != IntPtr.Zero)
+        {
+            bool requested = NativeMethods.TerminateProcess(Unassigned, 1);
+            if (NativeMethods.WaitForSingleObject(Unassigned, requested ? 5000u : 0u) != 0) return false;
+            NativeMethods.CloseHandle(Unassigned);
+            Unassigned = IntPtr.Zero;
+        }
+        if (Job == IntPtr.Zero) return true;
+        bool terminating = NativeMethods.TerminateJobObject(Job, 1);
+        // Termination is asynchronous. The root exiting does not prove its descendants exited.
+        Stopwatch elapsed = Stopwatch.StartNew();
+        do
+        {
+            NativeMethods.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
+            if (!NativeMethods.QueryInformationJobObject(Job, 1, out info,
+                (uint)Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)), IntPtr.Zero))
+                return false;
+            if (info.ActiveProcesses == 0) return true;
+            if (!terminating) return false;
+            Thread.Sleep(50);
+        } while (elapsed.ElapsedMilliseconds < 5000);
+        return false;
+    }
+
+    internal void Close()
+    {
+        if (Unassigned != IntPtr.Zero) NativeMethods.CloseHandle(Unassigned);
+        if (Job != IntPtr.Zero) NativeMethods.CloseHandle(Job);
+    }
+}
+
 internal static class InteractiveProcessLauncher
 {
     private const uint InvalidSessionId = 0xFFFFFFFF;
@@ -312,9 +330,8 @@ internal static class InteractiveProcessLauncher
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateUnicodeEnvironment = 0x00000400;
 
-    internal static bool TryStart(ServiceOptions options, IntPtr jobHandle, out Process process, out string error)
+    internal static bool TryStart(ServiceOptions options, Runner attempt, Func<bool> stopping, out string error)
     {
-        process = null;
         error = string.Empty;
         IntPtr userToken = IntPtr.Zero;
         IntPtr environment = IntPtr.Zero;
@@ -345,6 +362,8 @@ internal static class InteractiveProcessLauncher
             NativeMethods.STARTUPINFO startupInfo = new NativeMethods.STARTUPINFO();
             startupInfo.cb = Marshal.SizeOf(startupInfo);
             NativeMethods.PROCESS_INFORMATION processInfo;
+            if (stopping()) return false;
+            attempt.Job = NativeMethods.CreateKillOnCloseJob();
             bool created = NativeMethods.CreateProcessAsUser(
                 userToken,
                 powerShell,
@@ -363,27 +382,32 @@ internal static class InteractiveProcessLauncher
                 return false;
             }
 
+            attempt.Unassigned = processInfo.hProcess;
             try
             {
-                if (!NativeMethods.AssignProcessToJobObject(jobHandle, processInfo.hProcess))
+                if (!NativeMethods.AssignProcessToJobObject(attempt.Job, processInfo.hProcess))
                 {
                     error = "assign process to job failed: " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
-                    NativeMethods.TerminateProcess(processInfo.hProcess, 1);
                     return false;
                 }
-                if (NativeMethods.ResumeThread(processInfo.hThread) == uint.MaxValue)
+                attempt.Unassigned = IntPtr.Zero;
+                attempt.Child = Process.GetProcessById((int)processInfo.dwProcessId);
+                if (attempt.Child.SessionId != sessionId || stopping())
+                {
+                    error = "stopping or interactive session mismatch";
+                    return false;
+                }
+                if (NativeMethods.ResumeThread(processInfo.hThread) != 1)
                 {
                     error = "resume process failed: " + new Win32Exception(Marshal.GetLastWin32Error()).Message;
-                    NativeMethods.TerminateProcess(processInfo.hProcess, 1);
                     return false;
                 }
-                process = Process.GetProcessById((int)processInfo.dwProcessId);
                 return true;
             }
             finally
             {
                 NativeMethods.CloseHandle(processInfo.hThread);
-                NativeMethods.CloseHandle(processInfo.hProcess);
+                if (attempt.Unassigned == IntPtr.Zero) NativeMethods.CloseHandle(processInfo.hProcess);
             }
         }
         finally
@@ -626,23 +650,46 @@ internal static class NativeMethods
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION information = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
         information.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
         int length = Marshal.SizeOf(information);
-        IntPtr pointer = Marshal.AllocHGlobal(length);
+        IntPtr pointer = IntPtr.Zero;
         try
         {
+            pointer = Marshal.AllocHGlobal(length);
             Marshal.StructureToPtr(information, pointer, false);
             if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, pointer, (uint)length))
             {
-                int error = Marshal.GetLastWin32Error();
-                CloseHandle(job);
-                throw new Win32Exception(error);
+                throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             return job;
+        }
+        catch
+        {
+            CloseHandle(job);
+            throw;
         }
         finally
         {
             Marshal.FreeHGlobal(pointer);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    {
+        internal long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        internal uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryInformationJobObject(IntPtr job, int informationClass,
+        out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info, uint length, IntPtr returnLength);
 
     [DllImport("kernel32.dll")]
     internal static extern uint WTSGetActiveConsoleSessionId();

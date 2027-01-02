@@ -4381,3 +4381,132 @@ test('pinned game binds managed checkout, prefix, formal writes and history with
     assert.equal(entry.releaseCommit,gitCommit);
   }finally{await removeReleaseWorktree(root,publisherRoot,jobId);}
 });
+
+test('SCM runner changes sessions only with a new drained job and serializes stop, failure and late exit',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../service/RHospitalReleaseConsoleService.cs'),'utf8');
+  const part=(start,end)=>{
+    const a=source.indexOf(start),b=source.indexOf(end,a);
+    assert.ok(a>=0&&b>a,start);
+    return source.slice(a,b);
+  };
+  assert.doesNotMatch(source,/taskkill|BREAKAWAY/i);
+  assert.doesNotMatch(part('protected override void OnStart','protected override void OnStop'),/CreateKillOnCloseJob/);
+  assert.match(source,/LimitFlags = JobObjectLimitKillOnJobClose/);
+  // Compile the actual lifecycle and launch bodies. Replace only OS boundaries and event scheduling.
+  const code=`
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.IO;
+namespace SyntheticHost {
+class ServiceOptions { public string RepositoryRoot=".", ProjectRoot=".", BindAddress="local", ExpectedUser="fixture"; public int Port=1; }
+class Process : IDisposable {
+ public int Id=1, SessionId=NativeMethods.Session, ExitCode=0;
+ public bool HasExited,EnableRaisingEvents;
+ public event EventHandler Exited;
+ public static Process GetProcessById(int id){return new Process();}
+ public EventHandler Capture(){return Exited;}
+ public void Dispose(){if(Id<0)throw new Exception("double dispose");Id=-1;}
+}
+static class ThreadPool {public static void QueueUserWorkItem(WaitCallback action){}}
+static class NativeMethods {
+ public struct STARTUPINFO { public int cb; }
+ public struct PROCESS_INFORMATION { public IntPtr hProcess,hThread; public uint dwProcessId; }
+ public struct JOBOBJECT_BASIC_ACCOUNTING_INFORMATION { public uint ActiveProcesses; }
+ public static int Session=2, Jobs, Closed, Resumes, Killed, JobsKilled, Remaining;
+ public static bool FailAssign, FailResume, FailQuery, FailWait, Pause;
+ public static ManualResetEvent Assigned=new ManualResetEvent(false), Continue=new ManualResetEvent(false);
+ public static IntPtr CreateKillOnCloseJob(){if(Closed!=Jobs || Remaining!=0)throw new Exception("overlap");return (IntPtr)(++Jobs);}
+ public static bool CreateEnvironmentBlock(out IntPtr p,IntPtr t,bool inherit){p=IntPtr.Zero;return true;}
+ public static void DestroyEnvironmentBlock(IntPtr p){}
+ public static bool CreateProcessAsUser(IntPtr t,string exe,StringBuilder cmd,IntPtr a,IntPtr b,bool inherit,uint flags,
+  IntPtr env,string cwd,ref STARTUPINFO si,out PROCESS_INFORMATION pi){
+  pi=new PROCESS_INFORMATION{hProcess=(IntPtr)200,hThread=(IntPtr)201,dwProcessId=1};
+  return !inherit && (flags&4)!=0;
+ }
+ public static bool AssignProcessToJobObject(IntPtr job,IntPtr process){
+  if(Pause){Assigned.Set();Continue.WaitOne(3000);}
+  return job==(IntPtr)Jobs && !FailAssign;
+ }
+ public static uint ResumeThread(IntPtr h){Resumes++;return FailResume?uint.MaxValue:1u;}
+ public static bool TerminateProcess(IntPtr p,uint code){if(p!=(IntPtr)200)throw new Exception();Killed++;return true;}
+ public static uint WaitForSingleObject(IntPtr p,uint ms){return FailWait?258u:0u;}
+ public static bool TerminateJobObject(IntPtr job,uint code){JobsKilled++;return true;}
+ public static bool QueryInformationJobObject(IntPtr job,int kind,out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info,uint size,IntPtr ret){
+  info=new JOBOBJECT_BASIC_ACCOUNTING_INFORMATION{ActiveProcesses=(uint)Remaining};
+  if(Remaining>0)Remaining--;
+  return !FailQuery && kind==1;
+ }
+ public static void CloseHandle(IntPtr h){if((int)h<100 && (int)h!=++Closed)throw new Exception("stale job");}
+}
+${part('internal sealed class Runner','    private static bool TryGetExpectedUserToken(')}
+ private static string Quote(string s){return s;}
+ private static bool TryGetExpectedUserToken(string user,out IntPtr token,out uint session,out string error){
+  token=(IntPtr)202;session=(uint)NativeMethods.Session;error="";return user=="fixture";
+ }
+}
+public class Harness {
+ readonly object sync=new object();
+ readonly ServiceOptions options=new ServiceOptions();
+ Timer ensureTimer=null;
+ Runner runner;
+ int ensuring,stopping;
+ DateTime lastWaitingLog=DateTime.MinValue;
+ void WriteLog(string s){if(s.StartsWith("child start failed"))throw new Exception(s);}
+ ${part('    private void StopService','    private void WriteLog')}
+ static void Check(bool ok){if(!ok)throw new Exception("job "+NativeMethods.Jobs+" resumes "+NativeMethods.Resumes);}
+ public static string Run(){
+  var s=new Harness();
+  s.EnsureChild(null);
+  var old=s.runner.Child;
+  var stale=old.Capture();
+  Check(old.SessionId==2 && NativeMethods.Resumes==1);
+  NativeMethods.Session=4;
+  s.EnsureChild(null);
+  Check(NativeMethods.Jobs==1);
+  old.HasExited=true;
+  NativeMethods.Remaining=1;
+  NativeMethods.FailQuery=true;
+  stale(old,EventArgs.Empty);
+  s.EnsureChild(null);
+  Check(NativeMethods.Closed==0 && NativeMethods.Jobs==1);
+  NativeMethods.FailQuery=false;
+  NativeMethods.Remaining=2;
+  s.EnsureChild(null);
+  stale(old,EventArgs.Empty);
+  Check(s.runner.Child.SessionId==4 && NativeMethods.Jobs==2 && NativeMethods.Closed==1 && NativeMethods.Resumes==2);
+  s.runner.Child.HasExited=true;
+  NativeMethods.FailAssign=NativeMethods.FailWait=true;
+  s.EnsureChild(null);
+  s.EnsureChild(null);
+  Check(NativeMethods.Jobs==3 && NativeMethods.Killed==2 && NativeMethods.Resumes==2 && NativeMethods.Closed==2);
+  NativeMethods.FailAssign=NativeMethods.FailWait=false;
+  NativeMethods.FailResume=true;
+  s.EnsureChild(null);
+  Check(NativeMethods.Closed==4 && NativeMethods.Resumes==3 && s.runner==null);
+  NativeMethods.FailResume=false;
+  NativeMethods.Pause=true;
+  var launch=new Thread(()=>s.EnsureChild(null));
+  launch.Start();
+  Check(NativeMethods.Assigned.WaitOne(3000));
+  var stop=new Thread(()=>s.StopService("test"));
+  stop.Start();
+  Check(SpinWait.SpinUntil(()=>s.IsStopping(),3000));
+  NativeMethods.Continue.Set();
+  Check(launch.Join(3000) && stop.Join(3000));
+  stale(old,EventArgs.Empty);
+  s.EnsureChild(null);
+  Check(s.runner==null && NativeMethods.Resumes==3 && NativeMethods.Closed==5 && NativeMethods.JobsKilled>=5);
+  return "SESSION_JOB_OK";
+ }
+}
+}`;
+  const r=spawnSync('powershell',['-NoProfile','-NonInteractive','-Command',
+    "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([Console]::In.ReadToEnd()); [SyntheticHost.Harness]::Run()"],
+    {input:code,encoding:'utf8',timeout:30000,windowsHide:true});
+  assert.equal(r.status,0,r.stderr||String(r.error));
+  assert.equal(r.stdout.trim(),'SESSION_JOB_OK');
+});
