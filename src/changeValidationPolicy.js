@@ -104,6 +104,7 @@ const RECOVERY_INPUTS=[...new Set([...SOURCE_INPUTS.filter(file=>!['test/fullGat
  'scripts/game-service-recovery.mjs','scripts/game-service-recovery.py','test/gameRecoverySafety.test.js','test/gameDeploymentTransaction.test.js','test/gameTechnologyFormatCutover.test.js','test/gameCodegraphCutover.test.js','test/bacteriaInventoryBackup.test.js','test/codegraphPrerequisites_test.py','test/fixtures/codegraph/guild-classes.json','src/gameSupplementalVerification.js','scripts/verify-game-supplemental.cjs','test/gameSupplementalVerification.test.js','scripts/evaluate-game-fatal-rollback.mjs','test/fatalRollbackEvaluator.test.js','test/gameRecovery.test.js','test/fixtures/recovery.json','docs/design/game-execution.example.json'])];
 const adminFiles=['test/releaseHistoryMigration.test.js','test/protectedRuntime.test.js','scripts/protected-runtime.ps1','scripts/migrate-release-history-v2.mjs','test/fixtures/admin/observer.cjs','docs/design/admin-handover.example.json','test/adminSourceV2.test.js','test/fixtures/admin/site.cjs','docs/design/admin-source-v2.example.json','docs/design/admin-first-install.example.json','test/adminRelease.test.js','test/helpers/adminFixture.js','test/fixtures/admin/driver.cjs',
  'docs/design/admin.example.json','docs/design/admin-execution.example.json','docs/design/admin-impact.example.json'];
+const guestFiles=['scripts/offline-guest-acceptance.ps1','test/offlineGuestAcceptance.test.js'];
 const upgradeFiles=['scripts/protected-upgrade.ps1','test/protectedUpgrade.test.js'];
 const groups=[
  {key:'publisher-policy',tests:['test/changeValidationPolicy.test.js'],inputs:[...POLICY_FILES,'test/changeValidationPolicy.test.js']},
@@ -117,6 +118,7 @@ const groups=[
  {key:'publisher-plugin',tests:['test/releaseWorktree.test.js'],inputs:pluginInputs},
  {key:'publisher-plan',tests:['test/releasePublisherCore.test.js','test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js'],inputs:[...PUBLISHER_GATE_INPUTS.filter(file=>file!=='test/fullGateScope.test.js'),'test/releasePlanSources.test.js','test/applicationReleasePolicy.test.js','test/chromeTargetLifecycle.test.js','scripts/game-static-assets.mjs','scripts/gateway-delta.py','test/gameStaticAssets.test.js','test/gameStaticAssetsRehearsal.test.js','docs/design/game-execution.example.json','docs/design/game-image-paths.example.json','test/helpers/gameImageFixture.py']},
  {key:'publisher-source',tests:['test/fullGateScope.test.js'],inputs:SOURCE_INPUTS},
+ {key:'publisher-guest',tests:[guestFiles[1]],inputs:[...guestFiles,'scripts/protected-upgrade.ps1']},
  {key:'publisher-upgrade',tests:['test/protectedUpgrade.test.js'],inputs:[...upgradeFiles,'scripts/protected-runtime.ps1','server.js','src/protectedRuntime.js','src/publisherOperationLock.js','src/publisherVersion.js','scripts/run-release-console.ps1']}
 ];
 function safePath(file){
@@ -133,6 +135,8 @@ function planChanges(repository,changedPaths){
  for(const file of paths){
   if(file==='docs/design/release-plugin-publisher-retirement.json'){selected.add('publisher-policy');continue;}
   if(['docs/design/game-execution.example.json','docs/design/game-image-paths.example.json','test/helpers/gameImageFixture.py'].includes(file)){selected.add('publisher-plan');continue;}
+  if(file===upgradeFiles[0] || guestFiles.includes(file))selected.add('publisher-guest');
+  if(guestFiles.includes(file))continue;
   if(upgradeFiles.includes(file)){selected.add('publisher-upgrade');continue;}
   if(adminFiles.includes(file)){selected.add('publisher-admin');continue;}
   if(document(file)){docs.push(file);continue;}
