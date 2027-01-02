@@ -30,7 +30,7 @@ test('gateway route implementation and tests share one plan check',()=>{
 test('changed shared gate infrastructure selects only explicit direct consumers',()=>{
  assert.deepEqual(keys(['src/changeValidationGit.js']),['publisher-policy','publisher-runner','publisher-plugin','publisher-source']);
  assert.deepEqual(keys(['src/changeValidationPolicy.js']),['publisher-policy','publisher-runner']);
- assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source','publisher-upgrade']);
+ assert.deepEqual(keys(['src/changeValidationRunner.js']),['publisher-policy','publisher-runner','publisher-admin','publisher-console','publisher-diagnostics','publisher-outcome','publisher-recovery','publisher-version','publisher-plugin','publisher-plan','publisher-source','publisher-guest','publisher-upgrade']);
  assert.deepEqual(keys(['scripts/game-service-recovery.py']),['publisher-recovery']);
 });
 
@@ -162,9 +162,22 @@ test('protected maintenance belongs to admin and runtime is tracked by all share
 test('offline protected upgrade has one bounded leaf and no application execution',()=>{
  const files=['scripts/protected-upgrade.ps1','test/protectedUpgrade.test.js'];
  const plan=planChanges('publisher',[...files,...files]);
- assert.deepEqual(plan.checks.map(c=>c.key),['publisher-upgrade']);
- assert.deepEqual(plan.checks[0].tests,[files[1]]);
- for(const p of [...files,'scripts/protected-runtime.ps1','server.js'])assert(plan.checks[0].inputs.includes(p));
+ assert.deepEqual(plan.checks.map(c=>c.key),['publisher-guest','publisher-upgrade']);
+ assert.deepEqual(plan.checks[1].tests,[files[1]]);
+ for(const p of [...files,'scripts/protected-runtime.ps1','server.js'])assert(plan.checks[1].inputs.includes(p));
  assert.equal(plan.productionActions,false);
  assert.throws(()=>keys([...files,'scripts/other-upgrade.ps1']));
+});
+
+test('offline guest leaf owns only the harness, synthetic tests and pinned interruption contract',()=>{
+ const pair=['scripts/offline-guest-acceptance.ps1','test/offlineGuestAcceptance.test.js'];
+ for(const paths of [[pair[0]],[pair[1]],[...pair,...pair]]){
+  const plan=planChanges('publisher',paths);
+  assert.deepEqual(keys(paths),['publisher-guest']);
+  assert.deepEqual(plan.checks[0].inputs,[...pair,'scripts/protected-upgrade.ps1']);
+  assert.deepEqual(plan.checks[0].tests,[pair[1]]);
+  assert.equal(plan.productionActions,false);
+ }
+ assert.deepEqual(keys(['test/protectedUpgrade.test.js']),['publisher-upgrade']);
+ assert.throws(()=>keys(['scripts/offline-guest-acceptance-copy.ps1']),/UNMAPPED/);
 });
